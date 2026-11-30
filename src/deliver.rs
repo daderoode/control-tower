@@ -158,16 +158,22 @@ impl LeadBoard {
         name.eq_ignore_ascii_case(&self.lead.session) || name.eq_ignore_ascii_case(&self.lead.name)
     }
 
-    /// Whether `name` (ignoring case) is all a mention reads of this lead's name or session,
-    /// one a post cannot mention whole: `@Some` for a lead named "Some Lead" (#184).
-    fn cut_short(&self, name: &str) -> bool {
+    /// This lead's name, else its session, that `name` (ignoring case) is all a mention
+    /// reads of, one a post cannot mention whole: "Some Lead" for `@Some` (#184).
+    fn cut_of(&self, name: &str) -> Option<&str> {
         [&self.lead.name, &self.lead.session]
             .into_iter()
-            .any(|full| {
+            .find(|full| {
                 !is_mention(full)
                     && (mentioned(&format!("@{full}")).first())
                         .is_some_and(|read| read.eq_ignore_ascii_case(name))
             })
+            .map(String::as_str)
+    }
+
+    /// Whether `name` is this lead's name or session cut short (`cut_of`).
+    fn cut_short(&self, name: &str) -> bool {
+        self.cut_of(name).is_some()
     }
 }
 
@@ -395,24 +401,33 @@ fn reply_text(author: &str, told: &Told, terminal: &str) -> String {
 }
 
 /// What tower's reply says of `cut`, the names in a post that are only the start of the
-/// name of its own board's lead, starting with `CUT_SHORT`: the lead by its name, that the
-/// post reached it anyway (a lead reads its whole board), and its session to mention it by,
-/// when a post can mention that whole. Empty for none. A post's board has one lead, so the
-/// first entry's lead is every entry's.
+/// name of its own board's lead, starting with `CUT_SHORT`: the name that was cut (the
+/// lead's name, or its session, said to be the lead's), that the post reached the lead
+/// anyway (a lead reads its whole board), and what to mention it by: its session, else its
+/// name, whichever a post can mention whole. Empty for none. A post's board has one lead,
+/// so the first entry's lead is every entry's.
 fn cut_text(cut: &[(String, LeadBoard)]) -> String {
-    let Some((_, board)) = cut.first() else {
+    let Some((first, board)) = cut.first() else {
         return String::new();
     };
+    let lead = &board.lead;
     let names: Vec<String> = cut.iter().map(|(n, _)| format!("`@{n}`")).collect();
-    let mention = if is_mention(&board.lead.session) {
-        format!("Mention it as `@{}`.", board.lead.session)
-    } else {
-        "It cannot be mentioned until it is renamed.".to_string()
+    let whose = match board.cut_of(first) {
+        Some(full) if full != lead.name => {
+            format!("`{full}`, the session of `{}`, the lead", lead.name)
+        }
+        _ => format!("`{}`, the lead", lead.name),
+    };
+    let handle = [&lead.session, &lead.name]
+        .into_iter()
+        .find(|n| is_mention(n));
+    let mention = match handle {
+        Some(handle) => format!("Mention it as `@{handle}`."),
+        None => "It cannot be mentioned until it is renamed.".to_string(),
     };
     format!(
-        "{CUT_SHORT}`{}`, the lead of this board ({}), so {} named no one. Your post reached \
-         the lead all the same: a lead reads every post on its own board. {mention}",
-        board.lead.name,
+        "{CUT_SHORT}{whose} of this board ({}), so {} named no one. Your post reached the lead \
+         all the same: a lead reads every post on its own board. {mention}",
         board.repo,
         or_list(&names)
     )
@@ -2720,6 +2735,21 @@ mod tests {
         assert!(some.cut_short("some") && some.cut_short("SOME"));
         assert!(!some.cut_short("some-lead") && !some.cut_short("lead"));
         assert!(!lead(2, "Shop", "shop-lead").cut_short("shop"));
+        // Only its session cut short: the session is the name that was cut, and the lead's
+        // name, which a post can mention whole, is what to mention it by.
+        let told = Told {
+            post: 0,
+            names: Vec::new(),
+            cut: vec![("cat".to_string(), lead(1, "Catalogue", "Cat Desk"))],
+            leads: Vec::new(),
+        };
+        assert_eq!(
+            reply_text("dev-2", &told, "Rex"),
+            "@dev-2 a mention reads only part of the name of `Cat Desk`, the session of \
+             `Catalogue`, the lead of this board (R1), so `@cat` named no one. Your post \
+             reached the lead all the same: a lead reads every post on its own board. Mention \
+             it as `@Catalogue`."
+        );
     }
 
     /// The reply is advice to its author; when the author is closed before

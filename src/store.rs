@@ -5011,7 +5011,7 @@ mod tests {
         conn.execute_batch(
             "INSERT INTO milestone (title, goal) VALUES ('MVP', 'g'), ('Checkout', 'g'), ('Later', 'g');
              INSERT INTO lead (milestone_id, name, session, colour, socket, claude_session)
-                 VALUES (2, 'Checkout-Lead', 'checkout-lead', 'teal', NULL, NULL),
+                 VALUES (2, 'Checkout Lead', 'checkout-lead', 'teal', NULL, NULL),
                         (1, 'Catalogue', 'cat-lead', 'blue', '/tmp/s.sock', 'sess-1');
              INSERT INTO task (milestone_id, title, assignee) VALUES (1, 'Reviews', 'dev-1');
              INSERT INTO task (milestone_id, title) VALUES (2, 'Basket'), (3, 'Someday');
@@ -5090,7 +5090,7 @@ mod tests {
                 s(&[
                     Some("1"),
                     Some("1"),
-                    Some("Checkout-Lead"),
+                    Some("Checkout Lead"),
                     Some("checkout-lead"),
                     Some("teal"),
                     None,
@@ -5284,7 +5284,7 @@ mod tests {
         conn.execute_batch(&format!(
             "INSERT INTO milestone (title, goal) VALUES ('MVP', 'g'), ('Checkout', 'g'), ('Later', 'g');
              INSERT INTO lead (milestone_id, name, session, colour)
-                 VALUES (2, 'Checkout-Lead', 'checkout-lead', 'teal'), (1, 'Catalogue', 'cat-lead', 'blue');
+                 VALUES (2, 'Checkout Lead', 'checkout-lead', 'teal'), (1, 'Catalogue', 'cat-lead', 'blue');
              INSERT INTO task (milestone_id, title) VALUES (NULL, 'Loose'), (3, 'Someday');
              INSERT INTO thread (lead_id, task_id, title) VALUES (1, 1, 'Loose team');
              INSERT INTO thread (lead_id, task_id, title) VALUES (2, 2, 'Someday team');
@@ -6271,7 +6271,7 @@ mod tests {
     }
 
     #[test]
-    fn session_names_take_single_spaces_and_are_unique_ignoring_case() {
+    fn session_names_are_mentionable_and_unique_ignoring_case() {
         let (_dir, path) = temp_board();
         let mut store = Store::open(&path).unwrap();
         let [m1, m2] = ["a", "b"].map(|t| store.add_milestone(t, "goal", None).unwrap());
@@ -7183,7 +7183,7 @@ mod tests {
             "INSERT INTO milestone (title, goal) VALUES ('First shop pages', 'g'), ('Checkout', 'g');
              INSERT INTO task (milestone_id, title) VALUES (2, 'Basket'), (1, 'Reviews'), (NULL, 'Loose');
              INSERT INTO lead (milestone_id, name, session, colour)
-                 VALUES (1, 'Catalogue-Lead', 'cat-lead', 'blue');
+                 VALUES (1, 'Catalogue Lead', 'cat-lead', 'blue');
              PRAGMA journal_mode = WAL;
              PRAGMA user_version = 2;",
         )
@@ -7460,7 +7460,7 @@ mod tests {
              INSERT INTO task (milestone_id, title, stage)
                  VALUES (1, 'Reviews', 'done'), (2, 'Basket', 'in-progress'), (NULL, 'Loose', 'waiting');
              INSERT INTO lead (milestone_id, name, session, colour)
-                 VALUES (1, 'Catalogue-Lead', 'cat-lead', 'blue');
+                 VALUES (1, 'Catalogue Lead', 'cat-lead', 'blue');
              PRAGMA journal_mode = WAL;
              PRAGMA user_version = 3;",
         )
@@ -7536,7 +7536,7 @@ mod tests {
              INSERT INTO task (parent_id, title, stage) VALUES (1, 'Search API', 'done');
              INSERT INTO task (milestone_id, title, stage) VALUES (NULL, 'Loose', 'waiting');
              INSERT INTO lead (milestone_id, name, session, colour)
-                 VALUES (1, 'Catalogue-Lead', 'cat-lead', 'blue');
+                 VALUES (1, 'Catalogue Lead', 'cat-lead', 'blue');
              PRAGMA journal_mode = WAL;
              PRAGMA user_version = 4;",
         )
@@ -8141,7 +8141,7 @@ mod tests {
              INSERT INTO criterion (task_id, text) VALUES (1, 'ordered');
              INSERT INTO task (parent_id, title, stage) VALUES (1, 'Sub', 'done');
              INSERT INTO lead (milestone_id, name, session, colour)
-                 VALUES (1, 'Catalogue-Lead', 'cat-lead', 'blue');
+                 VALUES (1, 'Catalogue Lead', 'cat-lead', 'blue');
              PRAGMA journal_mode = WAL;
              PRAGMA user_version = 5;",
         )
@@ -8403,7 +8403,7 @@ mod tests {
                  VALUES (1, 'Reviews', 'done', 'dev-1');
              INSERT INTO task (parent_id, title, stage) VALUES (1, 'Sub', 'done');
              INSERT INTO lead (milestone_id, name, session, colour)
-                 VALUES (1, 'Catalogue-Lead', 'cat-lead', 'blue');
+                 VALUES (1, 'Catalogue Lead', 'cat-lead', 'blue');
              INSERT INTO thread (lead_id, task_id, title) VALUES (1, 1, 'Reviews team');
              INSERT INTO message (thread_id, author, text, posted_at)
                  VALUES (1, 'cat-lead', 'go', 100), (1, 'dev-1', 'tests pass', 200);
@@ -8732,7 +8732,7 @@ mod tests {
         conn.execute_batch(
             "INSERT INTO milestone (title, goal) VALUES ('First shop pages', 'g');
              INSERT INTO lead (milestone_id, name, session, colour)
-                 VALUES (1, 'Catalogue-Lead', 'cat-lead', 'blue');
+                 VALUES (1, 'Catalogue Lead', 'cat-lead', 'blue');
              INSERT INTO thread (lead_id, title) VALUES (1, 'Colours');
              INSERT INTO message (thread_id, author, text, posted_at) VALUES
                  (1, 'cat-lead', 'decision: covers first. @manager for your awareness', 100),
@@ -9137,7 +9137,7 @@ mod tests {
         conn.execute_batch(
             "INSERT INTO milestone (title, goal) VALUES ('First shop pages', 'g');
              INSERT INTO lead (milestone_id, name, session, colour)
-                 VALUES (1, 'Catalogue-Lead', 'cat-lead', 'blue');
+                 VALUES (1, 'Catalogue Lead', 'cat-lead', 'blue');
              INSERT INTO task (milestone_id, title, stage, assignee)
                  VALUES (1, 'Bookmarks', 'in-progress', 'dev-1');
              INSERT INTO thread (lead_id, task_id, title) VALUES (1, 1, '#1');
@@ -9191,7 +9191,7 @@ mod tests {
         conn.execute_batch(
             "INSERT INTO milestone (title, goal) VALUES ('MVP', 'g');
              INSERT INTO lead (milestone_id, name, session, colour)
-                 VALUES (1, 'Catalogue-Lead', 'cat-lead', 'blue');
+                 VALUES (1, 'Catalogue Lead', 'cat-lead', 'blue');
              INSERT INTO task (milestone_id, title, stage, assignee)
                  VALUES (1, 'Bookmarks', 'in-progress', 'dev-1');
              INSERT INTO watch_flag (task_id, signal, worker, quiet_since, raised_at, lead_told_at)

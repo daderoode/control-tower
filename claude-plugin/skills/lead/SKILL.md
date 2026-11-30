@@ -10,7 +10,8 @@ disable-model-invocation: true
 The repo: $ARGUMENTS
 
 In the commands, `<R>` is your repo's id, `<M>` a milestone id, `<you>` your own Claude
-session name (quote it: it may have spaces), `N` a task id, `T` a thread id, `<name>` a
+session name (quote it: a lead from before names had to be mentionable may have one with
+spaces), `N` a task id, `T` a thread id, `<name>` a
 worker's name (its Claude session name, set with `claude -n <name>`) and `#I` an issue on
 the repo's forge.
 
@@ -191,7 +192,13 @@ implement, test or review.
    (suggest `<repo>-lead`, as the dashboard names the leads it starts: the repo's short
    name, its main checkout's folder name in lowercase with each run of anything but
    letters and digits one `-`, then `-lead`, like `catalogue-lead`, or `my-app-v2-lead` for
-   `My App.v2`), then use that name.
+   `My App.v2`), then use that name. A name with a space or a `.` (any name a mention would
+   not read whole) is treated like no name, unless the repo's lead is already registered
+   under it: the board refuses to register it, so before registering tell the owner to type
+   `/rename <form>` (the name in lowercase with each run of anything but letters, digits,
+   `-` and `_` one `-`, like `catalogue-lead` for "Catalogue Lead"; or `<repo>-lead`), then
+   use that name. A lead already registered under such a name leads as before, and
+   `tower lead attach` tells it how to rename.
    Then find `<R>`:
    - from a repo id, it is that id. If `tower repo show <R>` says its path is not set, ask
      the owner once for its main checkout. Record the path with
