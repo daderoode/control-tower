@@ -6653,7 +6653,7 @@ mod tests {
         assert!(board.repos[0].folded && board.milestones[0].folded);
         // Starting a lead on a repo that has its lead is refused, writing none.
         let err = store
-            .start_repo_lead("two", "g", r, |m| format!("Two {m}"))
+            .start_repo_lead("two", "g", r, |m| format!("two-{m}"))
             .unwrap_err();
         assert_eq!(
             format!("{err:#}"),
@@ -6685,7 +6685,7 @@ mod tests {
         let mut store = Store::open(&path).unwrap();
         let r = store.add_repo(&checkout, None).unwrap();
         let (m, lead) = store
-            .start_repo_lead("one", "g", r, |m| format!("One {m}"))
+            .start_repo_lead("one", "g", r, |m| format!("one-{m}"))
             .unwrap();
         // Nothing else uses them: both go, in one write.
         let removed = store.undo_start(m, Some((r, &lead.session))).unwrap();
@@ -6694,7 +6694,7 @@ mod tests {
         assert!(board.milestones.is_empty() && board.repos[0].lead.is_none());
         // A lead that has attached and a milestone with a task stay.
         let (m, lead) = store
-            .start_repo_lead("two", "g", r, |m| format!("Two {m}"))
+            .start_repo_lead("two", "g", r, |m| format!("two-{m}"))
             .unwrap();
         store.add_task(m, "t").unwrap();
         store.exec_sql("UPDATE lead SET claude_session = 'sess-1'");
