@@ -265,7 +265,8 @@ enum LeadCommand {
     },
     /// The lead's board waiter: wait until a post on the lead's board is unread, then print
     /// one line saying how many and end, telling nothing. Ends at once when posts are
-    /// unread already. The lead runs it with Claude Code's Bash run_in_background, so its
+    /// unread already. A progress post (tower post --progress) is never unread, so it never
+    /// ends a waiter. The lead runs it with Claude Code's Bash run_in_background, so its
     /// end wakes the lead only when there is something to read: then tower lead unread, and
     /// arm it again in the same turn. One listener per repo, the newest: a new one stops the
     /// one before it, waiter or stream.
@@ -274,7 +275,8 @@ enum LeadCommand {
         repo: RepoOf,
     },
     /// Print one line per post on the lead's board it has not been told of (thread, task,
-    /// author and first words), and count them as told; nothing when there are none. Then,
+    /// author and first words), and count them as told; nothing when there are none.
+    /// Progress posts are not among them: they are on the board and in thread show. Then,
     /// when a board waiter for the repo already runs, one line saying so: do not arm
     /// another.
     Unread {
@@ -1549,6 +1551,44 @@ mod tests {
             gone,
             format!("{} is not a folder: nothing was started", word("nowhere"))
         );
+    }
+
+    /// #187: a routine wake ends the lead's turn with no text, in principle 12 and in its
+    /// check, and nothing in the skill or the Stop hook's words still asks for a closing
+    /// line; the skill has the lead mark its own forge activity for the forge waiter.
+    #[test]
+    fn the_lead_skill_ends_a_routine_wake_with_no_text_and_marks_its_own_forge_activity() {
+        let skill = include_str!("../claude-plugin/skills/lead/SKILL.md");
+        // One paragraph's words on one line, however it is wrapped.
+        let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let from = skill.find("\n12. **Quiet by default.**").unwrap();
+        let to = from + skill[from..].find("\n## Starting\n").unwrap();
+        let quiet = flat(&skill[from..to]);
+        assert!(
+            quiet.contains(
+                "A routine wake, one that changes nothing for the owner (a waiter ending with \
+                 nothing new, a duplicate notice, your own push, open or merge reported back, a \
+                 plan or acknowledgement, a flag you handled), ends the turn with no text at all"
+            ),
+            "{quiet}"
+        );
+        assert!(
+            quiet.ends_with(
+                "Check: no message in the owner's pane says that nothing changed, and a \
+                 routine wake leaves no message there."
+            ),
+            "{quiet}"
+        );
+        let all = flat(skill);
+        assert!(all.contains(
+            "Routine board traffic (a plan, an acknowledgement, a flag you handled) gets \
+             nothing in the pane: end the turn with no text at all (principle 12)."
+        ));
+        for gone in ["one short line", "draws a nudge"] {
+            assert!(!all.contains(gone), "the skill still says {gone:?}");
+        }
+        assert!(all.contains("it never ends your waiter and is not among your unread"));
+        assert!(all.contains(r#"bash "${CLAUDE_SKILL_DIR}/forge-wait" --mine '#12' fix/12-sort"#));
     }
 
     #[test]

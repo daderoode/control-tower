@@ -5,7 +5,8 @@
 //!
 //! One cursor, one source of truth: `lead.told_upto` on the board, the last message the lead
 //! has been told of. A post is unread while it is on the lead's repo board, after that
-//! cursor and not the lead's own (`Store::tell_lead`). `unread` and the Stop hook tell
+//! cursor, not the lead's own and not a progress post, which is its task's doing line and
+//! asks nothing of the lead (`Store::tell_lead`, #187). `unread` and the Stop hook tell
 //! and move it, after the telling and only from where they read it, so a telling
 //! that fails moves nothing and a post is never skipped. The waiter never moves it: telling
 //! happens where the lead sees the text, and Claude Code's notice of a background command's
@@ -366,7 +367,8 @@ impl Waited {
 /// or stream) and holds it until a post on its board is unread (`Store::unread_count`),
 /// looking every `LOOK_EVERY`, then lets go, prints one line (`Waited::line`) and ends. It
 /// tells nothing and moves no cursor: the lead reads with `tower lead unread`. Posts already
-/// unread end it at once, so a post that lands while no waiter runs is never skipped. Asked
+/// unread end it at once, so a post that lands while no waiter runs is never skipped. A
+/// progress post is never unread, so it never ends a waiter (#187). Asked
 /// to stop (SIGTERM, SIGINT, SIGHUP), it lets go and ends; its repo removed from the board,
 /// or its lead taken off it, it deletes its lock file and ends. Every end is exit 0 with its line: Claude Code wakes
 /// the lead on any end, and the lead's next step is the same, `tower lead unread`.
@@ -809,7 +811,7 @@ fn hook_reason(repo: RepoId, posts: &[Post], waiting: bool) -> String {
     let s = if n == 1 { "" } else { "s" };
     let mut text = format!(
         "control-tower: {n} unread post{s} on the board of {repo}. Read a thread with tower \
-         thread show T<n>, answer on the board, then end the turn with one short line."
+         thread show T<n>, answer on the board, then end the turn."
     );
     for post in posts.iter().take(HOOK_NAMES) {
         text.push('\n');
@@ -1374,7 +1376,7 @@ mod tests {
         assert_eq!(
             v["reason"],
             "control-tower: 2 unread posts on the board of R1. Read a thread with tower thread \
-             show T<n>, answer on the board, then end the turn with one short line.\n\
+             show T<n>, answer on the board, then end the turn.\n\
              [T1] dev-1: status: one\n\
              [T1] dev-1: @manager status: two\n\
              Your board waiter is not running: arm it with tower lead wait R1, run with Bash \
@@ -1383,6 +1385,19 @@ mod tests {
         // Told: the next stop passes, and a stream would not repeat them.
         assert_eq!(hook(&db, &input("sess-1")).unwrap(), None);
         assert!(!store.has_unread(RepoId(1)).unwrap());
+        // A progress post asks nothing of the lead: its stop passes, held for nothing.
+        let task = store.add_task(MilestoneId(1), "Reviews").unwrap();
+        let (doing, _) = store
+            .open_thread(
+                &BoardOf::Milestone(MilestoneId(1)),
+                "cat-lead",
+                Some(task),
+                "Reviews",
+                "you take it",
+            )
+            .unwrap();
+        store.post_progress(doing, "dev-1", "step 2 of 3").unwrap();
+        assert_eq!(hook(&db, &input("sess-1")).unwrap(), None);
         // With its stream running, the hook does not ask for one.
         let _held = waiter_runs(&db, 1);
         store.post(ThreadId(1), "dev-1", "status: three").unwrap();
@@ -2419,6 +2434,19 @@ mod tests {
         for text in ["status: one", "status: two"] {
             store.post(ThreadId(1), "dev-3-search", text).unwrap();
         }
+        // A progress post is not among its unread: the count below stays 2.
+        let (doing, _) = store
+            .open_thread(
+                &BoardOf::Milestone(mvp),
+                "cat-lead",
+                Some(fuzzy),
+                "Fuzzy search",
+                "you take it",
+            )
+            .unwrap();
+        store
+            .post_progress(doing, "dev-3-search", "step 1 of 2")
+            .unwrap();
         let _held = waiter_runs(&db, 1);
         // dev-3-search is listed (in another case); dev-5-sort is not.
         let lists = claude_lists(&[("sess-2", "cat-lead"), ("w", "Dev-3-Search")]);

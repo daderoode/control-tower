@@ -143,12 +143,14 @@ implement, test or review.
     stopping one, a worker checks no one else has it in use; the last one out stops it. Every
     brief that uses one says so. Why: a worker that stops a shared database breaks another's
     run. Check: every post taking a shared resource has a matching release post.
-12. **Quiet by default.** A routine event (a waiter ending with nothing new, a duplicate
-    notice, a progress line, a flag you handled) gets at most one short line, or nothing.
-    The owner's pane gets a message only when something changed for the owner, and that
-    message carries the whole current state (see The message board). Why: every "no change,
-    still waiting" costs the owner a read. Check: no message in the owner's pane says only
-    that nothing changed.
+12. **Quiet by default.** A routine wake, one that changes nothing for the owner (a waiter
+    ending with nothing new, a duplicate notice, your own push, open or merge reported
+    back, a plan or acknowledgement, a flag you handled), ends the turn with no text at
+    all: do what it needs on the board or the forge, arm the waiter again, and stop without
+    writing a word. The owner's pane gets a message only when something changed for the
+    owner, and that message carries the whole current state (see The message board). Why:
+    every "no change, still waiting" costs the owner a read. Check: no message in the
+    owner's pane says that nothing changed, and a routine wake leaves no message there.
 
 ## Starting
 
@@ -251,7 +253,9 @@ implement, test or review.
       the thread each names with `tower thread show T` and answer on the board (see The
       message board, the owner's pane). `wait` is your board waiter: it runs, silent, until
       a post is unread, then ends, and its end wakes you; it has no time limit, so an idle
-      board never wakes you. One waiter per repo: a new one stops the one before it, and
+      board never wakes you. A worker's progress post is its task's doing line and asks
+      nothing of you: it never ends your waiter and is not among your unread (it is on the
+      board, in `tower thread show`). One waiter per repo: a new one stops the one before it, and
       the stopped one's end wakes you too, so arm one only as these steps say, never just
       in case.
    2. `tower lead attach <R>`. It checks with Claude Code that this session carries the name
@@ -275,7 +279,8 @@ implement, test or review.
    never lost (the next waiter ends at once). If the notice reports a non-zero exit code,
    the waiter failed: read its output file (its path is in the notice) instead of arming
    it again, and say why on the board if you cannot fix it. Do not report the re-arm in
-   words. When your session restarts, resumes, clears, compacts or forks under your
+   words, and when nothing it brought changes anything for the owner, end the turn with no
+   text (principle 12). When your session restarts, resumes, clears, compacts or forks under your
    registered name, the control-tower plugin's SessionStart hook attaches it again by
    itself (the checks `tower lead attach` makes) and says at once what to do; do what it
    says. After a fresh start or a `/clear` it has you arm your board waiter and ask the
@@ -764,9 +769,9 @@ name (see Workers), like `dev-119-deliver`.
   failure, a question, a worker waiting on a prompt), and then write the full current
   state, so the latest message there is always the whole picture (principle 12). A
   question goes on the board as one `question: @manager` post (principle 4), and the pane
-  gets one state message that names it. Routine board traffic (a plan, a progress line, an
-  acknowledgement, a flag you handled) gets nothing in the pane: end the turn with one
-  short line (a turn that ends with no text draws a nudge from Claude Code).
+  gets one state message that names it. Routine board traffic (a plan, an
+  acknowledgement, a flag you handled) gets nothing in the pane: end the turn with no text
+  at all (principle 12).
 - **Lead to lead:** reach another lead on its board, never by `SendMessage`. Never @mention
   another board's lead: a lead receives the posts on its own board only. A mention stops at
   a space, so the board refuses a new lead name or session with one; a lead from before
@@ -793,7 +798,9 @@ name (see Workers), like `dev-119-deliver`.
 - **What workers post:** a short plan before building, a progress line at each step, then
   "done" with the test output and the reviewer's verdict. A progress line is a progress post,
   which becomes the task's doing line: `tower post T --by dev-12-ui --progress "<step>"`.
-  A plain post never does. While the work waits on you, every post the worker makes
+  A plain post never does. A progress post does not wake you, so anything a worker needs
+  you to read (a question, a finding, done) is a plain or `--handoff` post, and your briefs
+  say so. While the work waits on you, every post the worker makes
   carries `--handoff`: its done post, a question only you can answer, and any
   acknowledgement while it still waits ("copy", "staying open"); or it posts none:
   `tower post T --by dev-12-ui --handoff "<done: what changed, the checks' output>"`.
@@ -945,7 +952,8 @@ When it ends, its notice names its output file but does not carry its lines: rea
 A line names a change: read the issue, PR or MR whole, and triage it or pick it up (see The
 backlog); a review, approval or merge on a PR or MR is handled as Finishing says; a failed
 pipeline on the default branch is yours to look into. A change you made yourself, or one you
-have already handled, needs nothing. A failure is yours to fix; one you cannot fix (an
+have already handled, needs nothing: arm the waiter again and end the turn with no text
+(principle 12). A failure is yours to fix; one you cannot fix (an
 expired login, the forge down), tell the owner once. Either way, arm the waiter again in the
 same turn and say nothing about arming it; while that failure lasts it wakes you at most
 hourly, and say nothing more about it until it changes (fixed, or a new cause). One runs at
@@ -954,6 +962,21 @@ background commands running), it ends at once with "a forge waiter already runs 
 this one ends: do not arm another"; on that line, arm nothing. If `bash` cannot find the
 script, an upgrade moved the plugin since this skill loaded: ask the owner to run
 `/control-tower:lead <R>` again, which loads it from its new place.
+
+**Mark what you did yourself.** Every session uses the owner's forge login, so the waiter
+cannot tell your push from the owner's. Right after you push, open, comment on, label,
+close or merge something, in the same turn, name what you touched:
+
+    bash "${CLAUDE_SKILL_DIR}/forge-wait" --mine '#12' fix/12-sort
+
+A key is `'#12'` (an issue or PR, quoted: `#` starts a shell comment), `'!6'` (a GitLab
+MR), or a branch or tag name; after a merge that is the PR or MR, the issue it closed, its
+branch and the default branch. It prints nothing and works while the waiter runs. The
+waiter then leaves out those items' changes up to that moment, so your own activity never
+wakes you; a later change to the same item (the owner's review of the PR you just opened)
+and any other item's are reported as ever. On GitHub a branch or tag you marked is left
+out whole for the next poll or two, as a moved ref carries no time. Mark only what you
+did: never mark something to quieten it.
 
 ## External trackers
 

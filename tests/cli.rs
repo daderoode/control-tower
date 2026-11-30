@@ -4296,6 +4296,43 @@ fn a_board_waiter_ends_on_an_unread_post_tells_nothing_and_unread_tells_it_once(
         unread(),
         "control-tower: a board waiter for R1 is already running, so do not arm another.\n"
     );
+    // A progress post is its task's doing line, not the lead's to be woken for: the waiter
+    // runs on, and it is not among the lead's unread (#187).
+    let task = ok(&db, &["task", "add", "--milestone", "M1", "Reviews"]);
+    let doing = ok(
+        &db,
+        &[
+            "thread",
+            "new",
+            "--by",
+            "cat-lead",
+            "--task",
+            task.trim(),
+            "M1",
+            "Reviews",
+            "you take it",
+        ],
+    );
+    ok(
+        &db,
+        &[
+            "post",
+            "--by",
+            "dev-1",
+            "--progress",
+            doing.trim(),
+            "step 1 of 3",
+        ],
+    );
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(
+        w.0.try_wait().unwrap().is_none(),
+        "it ended on a progress post"
+    );
+    assert_eq!(
+        unread(),
+        "control-tower: a board waiter for R1 is already running, so do not arm another.\n"
+    );
     // A post: it ends, saying how to read it, and lets go of the lock.
     ok(&db, &["post", "--by", "dev-1", "T1", "status: first"]);
     let one = "control-tower: 1 unread post on the board of R1: read it with tower lead \
@@ -4874,4 +4911,280 @@ fn a_waiter_that_cannot_read_the_board_fails_and_never_says_its_lead_is_gone() {
     std::io::Read::read_to_string(&mut w.0.stderr.take().unwrap(), &mut err).unwrap();
     assert!(err.contains("lead"), "{err}");
     assert!(lock.exists());
+}
+
+/// The lead skill's forge waiter (`claude-plugin/skills/lead/forge-wait`, #187), run here
+/// as a lead runs it, so on Linux and on macOS: in a temp checkout whose `origin` is a bare
+/// repo under a folder named for the forge (the script tells GitHub from GitLab by the
+/// remote's URL), with fake `gh` and `glab` that answer from JSON files in `fix`.
+struct Forge {
+    _dir: tempfile::TempDir,
+    work: std::path::PathBuf,
+    fix: std::path::PathBuf,
+    path: std::ffi::OsString,
+}
+
+impl Forge {
+    fn new(host: &str) -> Forge {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, fix, bin) = (
+            dir.path().join("work"),
+            dir.path().join("fix"),
+            dir.path().join("bin"),
+        );
+        let origin = dir.path().join(host).join("origin.git");
+        for folder in [&work, &fix, &bin, &origin] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        // gh: `repo view ...` names the default branch; `api <path> --jq <filter>` runs
+        // the filter over the runs or the issues file, raw, as gh does.
+        test_exe::executable(
+            &bin.join("gh"),
+            "#!/bin/sh\n\
+             [ \"$1 $2\" = \"repo view\" ] && { echo main; exit 0; }\n\
+             case \"$2\" in *actions/runs*) f=runs.json ;; *) f=issues.json ;; esac\n\
+             exec jq -r \"$4\" \"$FIX/$f\"\n",
+        );
+        // glab: `api [--paginate] <path>` prints the file for that path.
+        test_exe::executable(
+            &bin.join("glab"),
+            "#!/bin/sh\n\
+             [ \"$2\" = --paginate ] && shift\n\
+             case \"$2\" in *events*) f=events.json ;; *issues*) f=issues.json ;;\n\
+             *pipelines*) f=pipelines.json ;; *) f=project.json ;; esac\n\
+             exec cat \"$FIX/$f\"\n",
+        );
+        let mut path = bin.into_os_string();
+        path.push(":");
+        path.push(std::env::var_os("PATH").unwrap());
+        let forge = Forge {
+            _dir: dir,
+            work,
+            fix,
+            path,
+        };
+        let origin = origin.to_str().unwrap().to_string();
+        forge.git(&["init", "-q", "--bare", "-b", "main", &origin]);
+        forge.git(&["init", "-q", "-b", "main", "."]);
+        forge.git(&["remote", "add", "origin", &origin]);
+        forge.push("main");
+        // An old cursor, so every change the fixtures hold is in the window.
+        std::fs::write(forge.state("since"), "2000-01-01T00:00:00Z\n").unwrap();
+        forge
+    }
+
+    /// A command in the checkout that sees the fakes and none of this machine's git config.
+    fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
+        command
+            .current_dir(&self.work)
+            .env("PATH", &self.path)
+            .env("FIX", &self.fix)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid");
+        command
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let out = self.command("git").args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", text(&out.stderr));
+        text(&out.stdout).trim().to_string()
+    }
+
+    /// A new commit pushed to `branch` on origin: its first seven characters.
+    fn push(&self, branch: &str) -> String {
+        self.git(&["commit", "-q", "--allow-empty", "-m", branch]);
+        self.git(&["push", "-q", "origin", &format!("HEAD:refs/heads/{branch}")]);
+        self.git(&["rev-parse", "--short=7", "HEAD"])
+    }
+
+    fn fixture(&self, name: &str, json: &str) {
+        std::fs::write(self.fix.join(name), json).unwrap();
+    }
+
+    /// One of the waiter's state files, in the git directory.
+    fn state(&self, name: &str) -> std::path::PathBuf {
+        (self.work.join(".git")).join(format!("control-tower-forge-{name}"))
+    }
+
+    /// Runs the forge waiter with `args`: its exit code and output. It must end within
+    /// 10 s (`ended`): one that found nothing to report would sleep 5 minutes.
+    fn wait(&self, args: &[&str]) -> (Option<i32>, String) {
+        let script = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/claude-plugin/skills/lead/forge-wait"
+        );
+        let mut child = Reaped(
+            (self.command("bash").arg(script).args(args))
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let status = ended(&mut child.0, "the forge waiter");
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut child.0.stdout.take().unwrap(), &mut out).unwrap();
+        (status.code(), out)
+    }
+}
+
+#[test]
+fn the_forge_waiter_leaves_out_what_the_lead_marked_as_its_own_on_github() {
+    let f = Forge::new("github.com");
+    f.fixture("runs.json", r#"{"workflow_runs": []}"#);
+    // PR #12 as the lead opened it, or merged later; issue #13 is someone else's.
+    let issues = |merged_at: &str, updated: &str| {
+        format!(
+            r#"[{{"number": 12, "pull_request": {{"merged_at": {merged_at}}}, "state": "open",
+                  "updated_at": "{updated}", "title": "Sort the shelves"}},
+                {{"number": 13, "state": "open", "updated_at": "2026-11-30T10:00:05Z",
+                  "title": "A typo on the cover"}}]"#
+        )
+    };
+    f.fixture("issues.json", &issues("null", "2026-11-30T10:00:00Z"));
+
+    // --mine with no key, or anything else as an argument, is refused and marks nothing.
+    for args in [&["--mine"][..], &["#12"][..]] {
+        let (code, said) = f.wait(args);
+        assert_eq!(code, Some(2), "{args:?}");
+        assert!(
+            said.starts_with("usage: forge-wait [--mine <key>...]"),
+            "{said}"
+        );
+    }
+    assert!(!f.state("mine").exists());
+
+    // The lead opened PR #12 from mine-branch and marks both, while its waiter runs (a
+    // live process the pid file names, known by its file's name): quiet, exit 0.
+    let waiter = Reaped(
+        Command::new("bash")
+            .args(["-c", "read line; :", "/plugin/skills/lead/forge-wait"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    std::fs::write(f.state("pid"), format!("{}\n", waiter.0.id())).unwrap();
+    assert_eq!(
+        f.wait(&["--mine", "#12", "mine-branch"]),
+        (Some(0), String::new())
+    );
+    let (code, said) = f.wait(&[]);
+    assert_eq!(code, Some(0));
+    assert!(
+        said.starts_with("a forge waiter already runs (pid "),
+        "{said}"
+    );
+    drop(waiter);
+    std::fs::remove_file(f.state("pid")).unwrap();
+
+    // The poll leaves out #12, changed before the mark, and reports #13, changed in the
+    // same window by someone else.
+    assert_eq!(
+        f.wait(&[]),
+        (
+            Some(0),
+            "#13 issue open 2026-11-30T10:00:05Z: A typo on the cover\n".to_string()
+        )
+    );
+
+    // A mark hides its item's past, not its future: #12 merged after the mark is reported.
+    // The marked branch, new on origin, is left out; another new branch is reported.
+    let later = "2999-01-01T00:00:00Z";
+    f.fixture("issues.json", &issues(&format!("\"{later}\""), later));
+    let before = f.push("mine-branch");
+    let other = f.push("other-branch");
+    assert_eq!(
+        f.wait(&[]),
+        (
+            Some(0),
+            format!(
+                "#12 PR merged 2999-01-01T00:00:00Z: Sort the shelves\n\
+                 new branch other-branch at {other}\n"
+            )
+        )
+    );
+
+    // A mark the since cursor has passed hides nothing: the marked branch, pushed again,
+    // is reported.
+    std::fs::write(f.state("since"), "2999-06-01T00:00:00Z\n").unwrap();
+    let after = f.push("mine-branch");
+    assert_eq!(
+        f.wait(&[]),
+        (
+            Some(0),
+            format!("pushed branch mine-branch {before}..{after}\n")
+        )
+    );
+    // And the next --mine drops such marks as it writes its own.
+    std::fs::write(f.state("since"), "2999-06-01T00:00:00Z\n").unwrap();
+    assert_eq!(f.wait(&["--mine", "v1.0.0"]), (Some(0), String::new()));
+    let marks = std::fs::read_to_string(f.state("mine")).unwrap();
+    let keys: Vec<&str> = (marks.lines())
+        .map(|l| l.split_once('\t').unwrap().1)
+        .collect();
+    assert_eq!(keys, ["v1.0.0"]);
+}
+
+#[test]
+fn the_forge_waiter_leaves_out_what_the_lead_marked_as_its_own_on_gitlab() {
+    let f = Forge::new("gitlab.example");
+    f.fixture("project.json", r#"{"default_branch": "main"}"#);
+    f.fixture("pipelines.json", "[]");
+    f.fixture(
+        "issues.json",
+        r#"[{"iid": 9, "state": "opened", "updated_at": "2026-11-30T10:00:07Z",
+             "title": "A typo on the cover"}]"#,
+    );
+    // The lead pushed fix/6-sort, opened MR !6 and commented on it; someone commented on
+    // issue #9 in the same window, and approved !6 after the mark.
+    let event = |id: u32, at: &str, action: &str, rest: &str| {
+        format!(
+            r#"{{"id": {id}, "created_at": "{at}", "author": {{"username": "owner"}},
+                 "action_name": "{action}", {rest}}}"#
+        )
+    };
+    let mr =
+        r#""target_type": "MergeRequest", "target_iid": 6, "target_title": "Sort the shelves""#;
+    let note = |on: &str, iid: u32| {
+        format!(
+            r#""target_type": "Note", "note": {{"noteable_type": "{on}", "noteable_iid": {iid}}}"#
+        )
+    };
+    let pushed = r#""push_data": {"ref_type": "branch", "ref": "fix/6-sort", "commit_count": 2}"#;
+    let events = [
+        event(1, "2026-11-30T10:00:00.000Z", "pushed new", pushed),
+        event(2, "2026-11-30T10:00:01.000Z", "opened", mr),
+        event(
+            3,
+            "2026-11-30T10:00:02.000Z",
+            "commented on",
+            &note("Issue", 9),
+        ),
+        event(
+            4,
+            "2026-11-30T10:00:03.000Z",
+            "commented on",
+            &note("MergeRequest", 6),
+        ),
+        event(5, "2999-01-01T00:00:00.000Z", "approved", mr),
+    ];
+    f.fixture("events.json", &format!("[{}]", events.join(",")));
+
+    assert_eq!(
+        f.wait(&["--mine", "!6", "fix/6-sort"]),
+        (Some(0), String::new())
+    );
+    assert_eq!(
+        f.wait(&[]),
+        (
+            Some(0),
+            "owner commented on Issue #9 2026-11-30T10:00:02.000Z\n\
+             owner approved MR !6: Sort the shelves 2999-01-01T00:00:00.000Z\n\
+             #9 issue opened 2026-11-30T10:00:07Z: A typo on the cover\n"
+                .to_string()
+        )
+    );
 }

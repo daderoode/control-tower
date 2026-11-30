@@ -1216,15 +1216,16 @@ fn lead_boards(conn: &Connection) -> rusqlite::Result<Vec<LeadBoard>> {
 }
 
 /// The posts on `repo`'s board its lead has not been told of: after its cursor
-/// (`told_upto`), not written by the lead (its name or session, ignoring ASCII case), and
-/// not the watch's own posts in a "Lead not listening" thread, which are about the lead
+/// (`told_upto`), not written by the lead (its name or session, ignoring ASCII case), not
+/// a progress post, which is its task's doing line and asks nothing of the lead (#187),
+/// and not the watch's own posts in a "Lead not listening" thread, which are about the lead
 /// for the owner, in id order. None for a repo with no lead.
 fn unread(conn: &Connection, repo: RepoId) -> rusqlite::Result<Vec<Post>> {
     conn.prepare(
         "SELECT m.id, m.thread_id, b.repo_id, t.task_id, m.author, m.text, m.posted_at \
          FROM lead l JOIN thread_board b ON b.repo_id = l.repo_id \
          JOIN thread t ON t.id = b.id JOIN message m ON m.thread_id = t.id \
-         WHERE l.repo_id = ?1 AND m.id > l.told_upto \
+         WHERE l.repo_id = ?1 AND m.id > l.told_upto AND NOT m.progress \
          AND lower(m.author) NOT IN (lower(l.name), lower(l.session)) \
          AND NOT (m.author = ?2 AND t.repo_id IS NOT NULL AND t.title = ?3) ORDER BY m.id",
     )?
@@ -3711,7 +3712,7 @@ impl Store {
 
     /// Tells the lead of `repo` of its unread posts: the posts on its board after its
     /// cursor (`lead.told_upto`) not written by the lead (its name or session, ignoring
-    /// ASCII case), in id order, read in one snapshot, are passed to `tell`, and only if
+    /// ASCII case) and not progress posts, in id order, read in one snapshot, are passed to `tell`, and only if
     /// `tell` succeeds does the cursor move, to the newest message of that snapshot. No
     /// transaction is held while `tell` runs, so a reader that stops reading never holds up
     /// the board's writers. The cursor moves only from where it was read: if another teller
@@ -7691,6 +7692,51 @@ mod tests {
         );
         // The blocker's own board is told nothing: its lead moved it.
         assert!(take_unread(&mut store, RepoId(1)).is_empty());
+    }
+
+    #[test]
+    fn a_progress_post_is_never_a_leads_unread_and_a_plain_or_hand_off_post_beside_it_is() {
+        let (_dir, path) = temp_board();
+        let mut store = board_with_leads(&path);
+        let m2 = BoardOf::Milestone(MilestoneId(2));
+        let (t, _) = store
+            .open_thread(&m2, "dev-4", Some(TaskId(4)), "Task #4 team", "plan")
+            .unwrap();
+        take_unread(&mut store, RepoId(2));
+        // A progress post is the task's doing line and nothing for the lead: not counted
+        // (what the waiter waits for), and not told.
+        store.post_progress(t, "dev-4", "step 1 of 3").unwrap();
+        assert_eq!(store.unread_count(RepoId(2)).unwrap(), 0);
+        assert!(!store.has_unread(RepoId(2)).unwrap());
+        let mut told = false;
+        let tell = |_: &[Post]| {
+            told = true;
+            Ok(())
+        };
+        assert_eq!(store.tell_lead(RepoId(2), tell).unwrap(), 0);
+        assert!(!told);
+        // Plain and hand-off posts among progress posts are unread, and only they.
+        store.post(t, "dev-4", "a question").unwrap();
+        store.post_progress(t, "dev-4", "step 2 of 3").unwrap();
+        store.post_handoff(t, "dev-4", "done").unwrap();
+        store.post_progress(t, "dev-4", "waiting").unwrap();
+        assert_eq!(store.unread_count(RepoId(2)).unwrap(), 2);
+        let by_dev = |text: &str| (t, "dev-4".to_string(), text.to_string());
+        assert_eq!(
+            take_unread(&mut store, RepoId(2)),
+            [by_dev("a question"), by_dev("done")]
+        );
+        // The telling moved the cursor past the progress posts too.
+        assert_eq!(store.unread_count(RepoId(2)).unwrap(), 0);
+        let (upto, newest): (i64, i64) = store
+            .conn
+            .query_row(
+                "SELECT (SELECT told_upto FROM lead WHERE repo_id = 2), max(id) FROM message",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(upto, newest);
     }
 
     #[test]
