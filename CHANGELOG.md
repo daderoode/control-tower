@@ -9,20 +9,24 @@ tag's date, and a new empty Unreleased goes above it.
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-11-30
+
 ### Fixed
 
 - **Every lead can be mentioned by the name the board shows.** A mention stops at a space, so
   a lead named "Some Lead" could not be mentioned: `@Some Lead` read as `@Some` and reached
-  no one. `tower lead add` and `tower lead set --name/--session` now refuse a name or session
-  a mention would not read whole (a space, a `.`, a trailing `-` or `_`, a character that is
-  not ASCII) and say the form that would be, like `some-lead`. A lead already on the board
-  under such a name keeps it and works as before, and is told how to rename each time it
-  attaches, in the SessionStart hook and in `tower lead attach`: `/rename some-lead`, then
-  `tower lead set <R> --name some-lead --session some-lead` and `tower lead attach <R>`. A
-  post that mentions only the start of such a name gets tower's reply on its thread instead
-  of "no worker is named": on the lead's own board, that it named the lead cut short, that
-  the post reached the lead anyway and what to mention it by; on another board, which board
-  to post on (#184).
+  no one (#184).
+  - New names must be mentionable: `tower lead add` and `tower lead set --name/--session`
+    refuse a name or session a mention would not read whole (a space, a `.`, a trailing `-`
+    or `_`, a character that is not ASCII) and say the form that would be, like `some-lead`.
+  - A lead already on the board under such a name keeps it and works as before, and is told
+    how to rename each time it attaches, in the SessionStart hook and in `tower lead attach`:
+    `/rename some-lead`, then `tower lead set <R> --name some-lead --session some-lead` and
+    `tower lead attach <R>`.
+  - A post that mentions only the start of such a name gets tower's reply on its thread
+    instead of "no worker is named": on the lead's own board, that it named the lead cut
+    short, that the post reached the lead anyway and what to mention it by; on another
+    board, which board to post on.
 
 ## [0.9.0] - 2026-11-27
 
