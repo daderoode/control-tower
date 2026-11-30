@@ -216,11 +216,12 @@ enum LeadCommand {
     Add {
         /// The repo it leads, like R2, or a milestone of it, like M2.
         repo: RepoOf,
-        /// The name shown in the tree, like "Catalogue Lead". One line, up to 200
-        /// characters.
+        /// The name shown in the tree, like catalogue-lead: one a post can mention whole
+        /// (ASCII letters, digits, "-" and "_", ending in a letter or digit).
         #[arg(long)]
         name: String,
-        /// The Claude session name workers message the lead by, like "Catalogue Lead".
+        /// The Claude session name workers message the lead by, like catalogue-lead: as
+        /// mentionable as the name.
         #[arg(long)]
         session: String,
         /// One of blue, purple, orange, teal, pink, green; the next free one if not given.
@@ -233,10 +234,10 @@ enum LeadCommand {
     Set {
         /// The repo it leads, like R2, or a milestone of it, like M2.
         repo: RepoOf,
-        /// A new name shown in the tree.
+        /// A new name shown in the tree: one a post can mention whole, like checkout-lead.
         #[arg(long)]
         name: Option<String>,
-        /// A new Claude session name.
+        /// A new Claude session name, as mentionable as the name.
         #[arg(long)]
         session: Option<String>,
         /// A new colour: blue, purple, orange, teal, pink or green.
@@ -257,6 +258,7 @@ enum LeadCommand {
     /// under the session name the lead registered. A session outside the terminal the
     /// board's team runs in (Rex: no REX_SESSION) is attached all the same, and told what
     /// the board does not see from there.
+    /// A lead whose name or session a post cannot mention whole is told how to rename.
     Attach {
         /// The repo it leads, like R2, or a milestone of it, like M2.
         repo: RepoOf,
@@ -1255,6 +1257,9 @@ fn run(cli: Cli) -> Result<()> {
                  it through its board waiter (tower lead wait {repo}) and its Stop hook",
                 lead.name
             );
+            if let Some(notice) = control_tower::board::rename_notice(&lead, repo) {
+                println!("{notice}");
+            }
             if let Some(notice) = control_tower::terminal::outside_from_env(&path) {
                 println!("{notice}");
             }

@@ -761,9 +761,9 @@ name (see Workers), like `dev-119-deliver`.
   short line (a turn that ends with no text draws a nudge from Claude Code).
 - **Lead to lead:** reach another lead on its board, never by `SendMessage`. Never @mention
   another board's lead: a lead receives the posts on its own board only. A mention stops at
-  a space, so only a name without spaces that equals a lead's name or session (any case) is
-  dropped silently; any other, like `@Audiobooks Lead` (read as `@Audiobooks`), raises a
-  failed delivery for the owner. Open a thread on its board, addressed by that lead's
+  a space, so the board refuses a new lead name or session with one; a lead from before
+  that rule may still have one, and `@Audiobooks Lead` (read as `@Audiobooks`) reaches no
+  one: tower replies to the author, naming that lead and its board. Open a thread on its board, addressed by that lead's
   session name (or its milestone id), or post on an open thread there:
 
       T=$(tower thread new "<their session>" --by "<you>" "<title>" "<opening message>")

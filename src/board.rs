@@ -331,18 +331,101 @@ impl FromStr for Colour {
     }
 }
 
-/// Checks a lead's Claude session name as it is written to the board, as `check_name`
+/// Checks a lead's Claude session name as it is written to the board, as `check_lead`
 /// does. Returns it trimmed.
 pub fn check_session(value: &str) -> Result<String> {
-    check_name("lead session name", value)
+    check_lead("lead session name", value)
 }
 
-/// What a name written to the board (an author, a lead's session name) may be made of.
+/// What a mention reads after its `@`, so what a lead's name and session are made of.
+pub const MENTION_CHARS: &str = "ASCII letters, digits, \"-\" and \"_\"";
+
+/// Whether a post can mention `name` whole: `@name` reads as exactly it (`mentions`). A name
+/// with a space or a "." is cut short, and one ending in "-" or "_" loses its end.
+pub fn is_mention(name: &str) -> bool {
+    mentioned(&format!("@{name}")) == [name]
+}
+
+/// `name` as a mention reads whole: lowercase, each run of anything but `MENTION_CHARS` one
+/// "-", none at either end ("Some Lead" is `some-lead`). Empty when nothing of it is left.
+pub fn mention_form(name: &str) -> String {
+    (name.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')))
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .trim_matches(['-', '_'])
+        .to_ascii_lowercase()
+}
+
+/// Checks a lead's name or session (`what` names it) as it is written to the board: one
+/// line (`check_line`, which trims it) that a post can mention whole (`is_mention`), so
+/// every lead can be mentioned by the name the board shows (#184). The refusal says the
+/// form that can be (`mention_form`). Checked on writes only: a lead already on the board
+/// under another name is read and found as it is, and told how to rename (`rename_notice`).
+pub fn check_lead(what: &str, value: &str) -> Result<String> {
+    let name = check_line(what, value)?;
+    if is_mention(&name) {
+        return Ok(name);
+    }
+    // A lookalike (a fullwidth or Cyrillic letter) reads as the name it copies: name it.
+    if let Some(c) = name.chars().find(|c| !c.is_ascii()) {
+        bail!(
+            "the {what} contains {c:?} (U+{:04X}); a lead is mentioned by it, so use only \
+             {MENTION_CHARS}",
+            c as u32
+        );
+    }
+    let at = format!("@{name}");
+    let reads = match mentioned(&at).first() {
+        Some(read) => format!("reads as @{read}"),
+        None => "is no mention".to_string(),
+    };
+    let like = match mention_form(&name) {
+        form if form.is_empty() => String::new(),
+        form => format!(", like {form}"),
+    };
+    bail!(
+        "the {what} {name:?} cannot be mentioned: @{name} {reads}; use only {MENTION_CHARS}, \
+         ending in a letter or digit{like}"
+    )
+}
+
+/// What a lead already on the board is told when it attaches (the SessionStart hook, `tower
+/// lead attach`) while a post cannot mention its name or session whole (#184): how to
+/// rename, to its session when that can be mentioned, else to `mention_form` of its session
+/// or name. `None` for a lead that can be mentioned by both.
+pub fn rename_notice(lead: &Lead, repo: RepoId) -> Option<String> {
+    let session = is_mention(&lead.session);
+    if session && is_mention(&lead.name) {
+        return None;
+    }
+    if session {
+        return Some(format!(
+            "control-tower: your name on the board, \"{}\", cannot be mentioned whole in a \
+             post, so no one can address you by it. Rename: tower lead set {repo} --name {}",
+            lead.name, lead.session
+        ));
+    }
+    let form = [&lead.session, &lead.name]
+        .into_iter()
+        .map(|n| mention_form(n))
+        .find(|f| !f.is_empty())
+        .unwrap_or_else(|| "<repo>-lead".to_string());
+    Some(format!(
+        "control-tower: your session name, \"{}\", cannot be mentioned whole in a post, so no \
+         one can address you by it. Rename: ask the owner to run /rename {form} \
+         in this session, then run tower lead set {repo} --name {form} --session {form} and \
+         tower lead attach {repo}",
+        lead.session
+    ))
+}
+
+/// What a name written to the board by a worker (an author) may be made of.
 pub const NAME_CHARS: &str = "ASCII letters, digits, single spaces, \"-\", \"_\" and \".\"";
 
 /// Checks a name as it is written to the board: one line (`check_line`, which trims it) of
-/// `NAME_CHARS` only, with single spaces between words, as Claude session names like
-/// "Catalogue Lead" have. A lookalike (a fullwidth or Cyrillic "manager") never passes
+/// `NAME_CHARS` only, with single spaces between words, as the Claude session names of leads
+/// from before #184, like "Catalogue Lead", have. A lookalike (a fullwidth or Cyrillic "manager") never passes
 /// for a reserved or known name. Checked on writes only: names already on the board are read
 /// and found as they are.
 fn check_name(what: &str, value: &str) -> Result<String> {
@@ -1039,7 +1122,7 @@ pub fn filled_cells(percent: u8, cells: usize) -> usize {
 /// a lead (by name or session) on a second repo. A milestone's lead is its repo's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lead {
-    /// Shown in the tree, like "Catalogue Lead".
+    /// Shown in the tree, like "Catalogue": a name a post can mention whole (`check_lead`).
     pub name: String,
     /// The Claude session name workers message the lead by.
     pub session: String,
@@ -1531,7 +1614,8 @@ pub fn refuse_owner(author: &str) -> Result<()> {
 /// The names `text` @mentions, like `@qa-2`, in order: a `@` not right after an ASCII
 /// letter or digit (so not an ASCII email address; after any other letter, such as kana, an
 /// ideograph or é, it is), then letters, digits, `-` and `_`, less any trailing `-` or `_`.
-/// A name with spaces, such as an older lead's session name, cannot be mentioned. What a post
+/// A name with spaces, such as an older lead's session name, cannot be mentioned
+/// (`is_mention`; `check_lead` refuses a new one). What a post
 /// quotes is no mention: a fenced block (between lines starting with three backticks), a
 /// code span (between backticks on one line; an unmatched one ends with its line) and a
 /// line starting with `>`. Nor is code written without backticks: a name followed straight
@@ -2193,17 +2277,113 @@ mod tests {
         assert!(refuse_owner("managers").is_ok());
     }
 
+    /// #184: a lead's name and session are what a post can mention whole, on write; a lead
+    /// stored before the rule is found as it is.
     #[test]
-    fn session_names_take_the_same_characters_on_write_but_are_found_as_stored() {
-        assert_eq!(check_session("cat-lead.2").unwrap(), "cat-lead.2");
-        for bad in ["ｃａｔ-lead", "cat-l\u{435}ad", "cat:lead"] {
-            let err = check_session(bad).unwrap_err().to_string();
-            assert!(err.contains("use only ASCII letters"), "{bad:?}: {err}");
+    fn a_lead_name_or_session_is_one_a_post_can_mention_whole() {
+        // The names leads have had since #92, and display names of one word, are unchanged.
+        for good in [
+            "cat-lead",
+            "control-tower-lead",
+            "checkpoint-lead-m4",
+            "Catalogue",
+            "Kids-Lead",
+            "qa_tools",
+            "M2x",
+        ] {
+            assert!(is_mention(good), "{good}");
+            assert_eq!(check_session(good).unwrap(), good);
+            assert_eq!(check_lead("lead name", good).unwrap(), good);
+            assert_eq!(mentioned(&format!("ask @{good} now")), [good]);
         }
+        assert_eq!(check_session("  cat-lead ").unwrap(), "cat-lead");
+        for (bad, want) in [
+            (
+                "Some Lead",
+                "the lead name \"Some Lead\" cannot be mentioned: @Some Lead reads as @Some; \
+                 use only ASCII letters, digits, \"-\" and \"_\", ending in a letter or digit, \
+                 like some-lead",
+            ),
+            (
+                "cat-lead.2",
+                "the lead name \"cat-lead.2\" cannot be mentioned: @cat-lead.2 is no mention; \
+                 use only ASCII letters, digits, \"-\" and \"_\", ending in a letter or digit, \
+                 like cat-lead-2",
+            ),
+            (
+                "cat-lead-",
+                "the lead name \"cat-lead-\" cannot be mentioned: @cat-lead- reads as \
+                 @cat-lead; use only ASCII letters, digits, \"-\" and \"_\", ending in a letter \
+                 or digit, like cat-lead",
+            ),
+            (
+                "cat:lead",
+                "the lead name \"cat:lead\" cannot be mentioned: @cat:lead reads as @cat; use \
+                 only ASCII letters, digits, \"-\" and \"_\", ending in a letter or digit, like \
+                 cat-lead",
+            ),
+            (
+                "...",
+                "the lead name \"...\" cannot be mentioned: @... is no mention; use only ASCII \
+                 letters, digits, \"-\" and \"_\", ending in a letter or digit",
+            ),
+            (
+                "cat-l\u{435}ad",
+                "the lead name contains 'е' (U+0435); a lead is mentioned by it, so use only \
+                 ASCII letters, digits, \"-\" and \"_\"",
+            ),
+            (
+                "ｃａｔ-lead",
+                "the lead name contains 'ｃ' (U+FF43); a lead is mentioned by it, so use only \
+                 ASCII letters, digits, \"-\" and \"_\"",
+            ),
+            ("  ", "the lead name is empty"),
+        ] {
+            assert!(!is_mention(bad), "{bad:?}");
+            let err = check_lead("lead name", bad).unwrap_err().to_string();
+            assert_eq!(err, want, "{bad:?}");
+        }
+        let err = check_session("Some  Lead").unwrap_err().to_string();
+        assert!(
+            err.starts_with("the lead session name \"Some  Lead\" cannot be mentioned")
+                && err.ends_with("like some-lead"),
+            "{err}"
+        );
+        assert_eq!(mention_form("Control Tower Lead"), "control-tower-lead");
+        assert_eq!(mention_form(" _Caf\u{e9} & Bar_ "), "caf-bar");
+        assert_eq!(mention_form("\u{e9}"), "");
         // A lead stored before the rule is still found by its session name.
         assert_eq!(
             "chef-é".parse::<BoardOf>().unwrap(),
             BoardOf::Session("chef-é".into())
+        );
+    }
+
+    /// #184: a lead already on the board under a name a post cannot mention whole is told
+    /// how to rename; one that can be mentioned by both is told nothing.
+    #[test]
+    fn a_lead_that_cannot_be_mentioned_is_told_how_to_rename() {
+        let lead = |name: &str, session: &str| Lead {
+            name: name.into(),
+            session: session.into(),
+            colour: Some(Colour::Blue),
+        };
+        for (name, session) in [("Catalogue", "cat-lead"), ("cat-lead", "cat-lead")] {
+            assert_eq!(rename_notice(&lead(name, session), RepoId(1)), None);
+        }
+        assert_eq!(
+            rename_notice(&lead("Some Lead", "Some Lead"), RepoId(2)).unwrap(),
+            "control-tower: your session name, \"Some Lead\", cannot be mentioned whole in a \
+             post, so no one can address you by it. Rename: ask the owner to run /rename \
+             some-lead in this session, then run tower lead set R2 --name some-lead --session \
+             some-lead and tower lead attach R2"
+        );
+        // Only the name: the session is the name to take, with no /rename.
+        assert_eq!(
+            rename_notice(&lead("Catalogue Lead", "cat-lead"), RepoId(1)).unwrap(),
+            "control-tower: your name on the board, \"Catalogue Lead\", cannot be mentioned \
+             whole in a post, so no one can address you by it. Rename: tower lead set R1 --name \
+             cat-lead"
         );
     }
 
