@@ -9,24 +9,27 @@ tag's date, and a new empty Unreleased goes above it.
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-11-30
+
 ### Fixed
 
 - **A lead no longer writes a line to the owner on every routine wake** (#187).
-  - A progress post (`tower post --progress`) never wakes the lead: it does not end
-    `tower lead wait`, `tower lead unread` does not list it, the Stop hook does not hold a
-    turn for it and the re-brief after a compaction does not count it. It stays on the
-    board, in `tower thread show` and as the task's doing line. So a question, a finding
-    or done is a plain or `--handoff` post, as the `--progress` help now says.
+  - A progress post wakes no lead. `tower post --progress` does not end `tower lead wait`,
+    `tower lead unread` does not list it, the Stop hook does not hold a turn for it and the
+    re-brief after a compaction does not count it. It stays on the board, in
+    `tower thread show` and as the task's doing line. So a question, a finding or done is a
+    plain or `--handoff` post, as the `--progress` help now says.
   - The forge waiter leaves out what the lead marked as its own. After a push, an open or
     a merge the lead runs `forge-wait --mine <key>...` (`'#12'`, `'!6'`, or a branch or tag
     name), and the waiter does not report those items' changes up to the mark, and for 5
-    seconds after it (for clocks that differ); a later change to them, and any other
-    item's, is still reported. A mark hides everything on the item since the last poll,
-    whoever did it, so the lead marks first and then reads the item whole (its comments
-    and reviews): a read from before the mark does not count. A failed run or pipeline on
-    the default branch is never left out.
-  - The lead skill's principle 12: a routine wake, one that changes nothing for the owner,
-    ends the turn with no text at all. The skill and the Stop hook no longer ask for a
+    seconds after it (for clocks that differ). A later change to them, and any other
+    item's, is still reported, and a failed run or pipeline on the default branch is never
+    left out.
+  - Mark first, then read. A mark hides everything on the item since the last poll, whoever
+    did it, so the lead marks and then reads the item whole (its comments and reviews): a
+    read from before the mark does not count.
+  - A routine wake, one that changes nothing for the owner, ends the turn with no text at
+    all (the lead skill's principle 12). The skill and the Stop hook no longer ask for a
     closing line.
 
 ## [0.9.1] - 2026-11-30
