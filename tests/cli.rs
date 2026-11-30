@@ -5040,7 +5040,12 @@ fn seconds_from_now(seconds: i64) -> String {
 #[test]
 fn the_forge_waiter_leaves_out_what_the_lead_marked_as_its_own_on_github() {
     let f = Forge::new("github.com");
-    f.fixture("runs.json", r#"{"workflow_runs": []}"#);
+    // A failed run on the default branch: no mark leaves it out, not one on that branch.
+    f.fixture(
+        "runs.json",
+        r#"{"workflow_runs": [{"id": 77, "name": "CI", "head_sha": "0123456789abcdef",
+            "updated_at": "2026-11-30T10:00:03Z", "html_url": "https://forge.example/runs/77"}]}"#,
+    );
     // PR #12 as the lead opened it, or merged later; issue #13 is someone else's.
     let issues = |merged_at: &str, updated: &str| {
         format!(
@@ -5063,7 +5068,7 @@ fn the_forge_waiter_leaves_out_what_the_lead_marked_as_its_own_on_github() {
     }
     assert!(!f.state("mine").exists());
 
-    // The lead opened PR #12 from mine-branch and marks both, while its waiter runs (a
+    // The lead opened PR #12 from mine-branch and marks both, and main, while its waiter runs (a
     // live process the pid file names, known by its file's name): quiet, exit 0.
     let waiter = Reaped(
         Command::new("bash")
@@ -5074,7 +5079,7 @@ fn the_forge_waiter_leaves_out_what_the_lead_marked_as_its_own_on_github() {
     );
     std::fs::write(f.state("pid"), format!("{}\n", waiter.0.id())).unwrap();
     assert_eq!(
-        f.wait(&["--mine", "#12", "mine-branch"]),
+        f.wait(&["--mine", "#12", "mine-branch", "main"]),
         (Some(0), String::new())
     );
     let (code, said) = f.wait(&[]);
@@ -5087,12 +5092,15 @@ fn the_forge_waiter_leaves_out_what_the_lead_marked_as_its_own_on_github() {
     std::fs::remove_file(f.state("pid")).unwrap();
 
     // The poll leaves out #12, changed before the mark, and reports #13, changed in the
-    // same window by someone else.
+    // same window by someone else, and the failed run on main, marked or not.
     assert_eq!(
         f.wait(&[]),
         (
             Some(0),
-            "#13 issue open 2026-11-30T10:00:05Z: A typo on the cover\n".to_string()
+            "#13 issue open 2026-11-30T10:00:05Z: A typo on the cover\n\
+             failed run: CI on main at 0123456 2026-11-30T10:00:03Z: \
+             https://forge.example/runs/77\n"
+                .to_string()
         )
     );
 
@@ -5139,7 +5147,12 @@ fn the_forge_waiter_leaves_out_what_the_lead_marked_as_its_own_on_github() {
 fn the_forge_waiter_leaves_out_what_the_lead_marked_as_its_own_on_gitlab() {
     let f = Forge::new("gitlab.example");
     f.fixture("project.json", r#"{"default_branch": "main"}"#);
-    f.fixture("pipelines.json", "[]");
+    // A failed pipeline on the default branch: no mark leaves it out, not one on that branch.
+    f.fixture(
+        "pipelines.json",
+        r#"[{"id": 88, "sha": "0123456789abcdef", "updated_at": "2026-11-30T10:00:04Z",
+             "web_url": "https://forge.example/pipelines/88"}]"#,
+    );
     f.fixture(
         "issues.json",
         r#"[{"iid": 9, "state": "opened", "updated_at": "2026-11-30T10:00:07Z",
@@ -5180,7 +5193,7 @@ fn the_forge_waiter_leaves_out_what_the_lead_marked_as_its_own_on_gitlab() {
     f.fixture("events.json", &format!("[{}]", events.join(",")));
 
     assert_eq!(
-        f.wait(&["--mine", "!6", "fix/6-sort"]),
+        f.wait(&["--mine", "!6", "fix/6-sort", "main"]),
         (Some(0), String::new())
     );
     // Marked, so now is the mark's time: the approval lands 45 s after it.
@@ -5194,7 +5207,9 @@ fn the_forge_waiter_leaves_out_what_the_lead_marked_as_its_own_on_gitlab() {
             format!(
                 "owner commented on Issue #9 2026-11-30T10:00:02.000Z\n\
                  owner approved MR !6: Sort the shelves {later}\n\
-                 #9 issue opened 2026-11-30T10:00:07Z: A typo on the cover\n"
+                 #9 issue opened 2026-11-30T10:00:07Z: A typo on the cover\n\
+                 failed pipeline on main at 0123456 2026-11-30T10:00:04Z: \
+                 https://forge.example/pipelines/88\n"
             )
         )
     );

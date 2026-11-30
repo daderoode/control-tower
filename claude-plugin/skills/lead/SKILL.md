@@ -974,9 +974,12 @@ MR), or a branch or tag name; after a merge that is the PR or MR, the issue it c
 branch and the default branch. It prints nothing and works while the waiter runs. The
 waiter then leaves out those items' changes up to that moment, so your own activity never
 wakes you; a later change to the same item (the owner's review of the PR you just opened)
-and any other item's are reported as ever. The mark reaches 5 seconds past that moment,
-for clocks that differ, so mark at once: a change someone else makes to the same item in
-those 5 seconds is left out too. On GitHub a branch or tag you marked is left
+and any other item's are reported as ever. A mark hides everything on the item since the
+last poll, whoever did it, not only what you did: the owner's comment on the PR a few
+minutes before your push is left out with the push. So in the same turn you mark an item,
+read it whole (`gh pr view 12 --comments`, or the MR's notes) and act on what you find.
+The mark reaches 5 seconds past that moment, for clocks that differ, so mark at once: a
+change someone else makes to the same item in those 5 seconds is left out too. On GitHub a branch or tag you marked is left
 out whole for the next poll or two, as a moved ref carries no time. Mark only what you
 did: never mark something to quieten it.
 

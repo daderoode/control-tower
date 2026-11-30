@@ -19,8 +19,10 @@ tag's date, and a new empty Unreleased goes above it.
   - The forge waiter leaves out what the lead marked as its own. After a push, an open or
     a merge the lead runs `forge-wait --mine <key>...` (`'#12'`, `'!6'`, or a branch or tag
     name), and the waiter does not report those items' changes up to the mark, and for 5
-    seconds after it (for clocks that differ), whoever made them; a later change to them,
-    and any other item's, is still reported.
+    seconds after it (for clocks that differ); a later change to them, and any other
+    item's, is still reported. A mark hides everything on the item since the last poll,
+    whoever did it, so the lead reads the item whole (its comments and reviews) in the turn
+    it marks it. A failed run or pipeline on the default branch is never left out.
   - The lead skill's principle 12: a routine wake, one that changes nothing for the owner,
     ends the turn with no text at all. The skill and the Stop hook no longer ask for a
     closing line.

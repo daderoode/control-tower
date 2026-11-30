@@ -11,8 +11,10 @@
 # `bash <this file> --mine <key>...` marks what the lead itself just did (after its push,
 # open or merge) and ends: a key is '#12' (an issue or PR), '!6' (a GitLab MR) or a branch
 # or tag name. The waiter leaves out a marked item's changes up to its mark and 5 seconds
-# after it, for clocks that differ: anyone's change to it in those seconds is left out
-# too. A later change to it, and any other item's, is still reported.
+# after it, for clocks that differ. Every session shares one forge login, so that is
+# everything on the item since the last poll, whoever did it: the lead reads the item
+# whole in the turn it marks it. A later change to it, and any other item's, is still
+# reported.
 # A branch or tag moved on GitHub carries no time, so it is left out while its mark lives:
 # until the since cursor passes it, one poll or two.
 set -o pipefail
@@ -123,7 +125,8 @@ while :; do
       if ($2 == "-") print "new " k " " r " at " substr($3, 1, 7)
       else if ($3 == "-") print "deleted " k " " r
       else print "pushed " k " " r " " substr($2, 1, 7) ".." substr($3, 1, 7) }')
-  # New: not seen before, and not the lead's own (its item marked, at or after its time).
+  # New: not seen before, and not on an item with a live mark (one at or after the cursor
+  # this poll started from) and dated at or before that mark. A ref move has no date.
   new=$(printf '%s\n' "$out" "$moved" | grep . | awk -F'\t' -v f="$seen" -v m="$mine" -v s="$from" \
     'BEGIN { while ((getline k < f) > 0) seen[k]
        while ((getline l < m) > 0) { split(l, a, "\t")

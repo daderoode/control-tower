@@ -1589,6 +1589,13 @@ mod tests {
         }
         assert!(all.contains("it never ends your waiter and is not among your unread"));
         assert!(all.contains(r#"bash "${CLAUDE_SKILL_DIR}/forge-wait" --mine '#12' fix/12-sort"#));
+        // A mark cannot tell the lead's change from someone else's before it: the lead reads.
+        assert!(all.contains(
+            "A mark hides everything on the item since the last poll, whoever did it, not only \
+             what you did: the owner's comment on the PR a few minutes before your push is left \
+             out with the push. So in the same turn you mark an item, read it whole (`gh pr \
+             view 12 --comments`, or the MR's notes) and act on what you find."
+        ));
     }
 
     #[test]
