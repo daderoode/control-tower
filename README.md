@@ -324,7 +324,8 @@ doing line. Its first line is where the task's first open thread stands, under t
 thread's header on the board; the task detail and `tower task show` show it whole. While
 the task is blocked its reason shows there instead; its detail keeps the doing line and
 shows the reason on a "blocked" row of its own. With no progress post yet there is no
-doing line.
+doing line. A progress post wakes no lead and is not among its unread posts (How posts
+reach a lead), so a question, a finding or done is a plain or `--handoff` post.
 
     tower post T1 --by dev-2 --handoff "done: staged, tests and checks below"
 
@@ -881,7 +882,10 @@ with no answer) is logged only, and never resent.
 
 A lead hears of every post on its repo's board by anyone but itself (workers, the owner,
 and `system`'s flags) as one quiet line each, not as a turn in its pane,
-and an idle lead is never woken while nothing is posted:
+and an idle lead is never woken while nothing is posted. A progress post is the exception:
+it is its task's doing line and asks nothing of the lead, so it never ends the waiter, is
+not listed by `tower lead unread` and never holds the lead's turn (#187); it stays on the
+board, in `tower thread show` and on the dashboard:
 
 - **The waiter:** `tower lead wait <R>` (or `<M>`) runs, silent, until a post on the board
   is unread, then prints one line, like "control-tower: 2 unread posts on the board of R1:
@@ -905,12 +909,12 @@ and an idle lead is never woken while nothing is posted:
   prints and arms the waiter again in the same turn, without a word about it.
 - **One cursor:** the board keeps, per lead, the last post it has been told of. A post is
   unread while it is on the lead's board, after that cursor and not the lead's own (by its
-  name or session, ignoring case), and not the watch's own posts in a "Lead not listening"
-  thread, which are about the lead, for the owner (the owner's reply there is unread like
-  any post). No board transaction is held while a line is written, and the cursor moves only
-  from where the teller read it, so `unread` and the Stop hook telling at once may name a
-  post twice but never skip one. `tower thread show` reads a thread without moving it. A new
-  lead starts the cursor at the newest post.
+  name or session, ignoring case), not a progress post, and not the watch's own posts in a
+  "Lead not listening" thread, which are about the lead, for the owner (the owner's reply
+  there is unread like any post). No board transaction is held while a line is written,
+  and the cursor moves only from where the teller read it, so `unread` and the Stop hook
+  telling at once may name a post twice but never skip one. `tower thread show` reads a
+  thread without moving it. A new lead starts the cursor at the newest post.
 - **Newest waiter wins:** a waiter writes its process id in the lock file, and one started
   while another holds the lock stops that one (SIGTERM, then SIGKILL after 3 seconds) and
   takes over, so a re-arm always works, even over one orphaned by a Claude Code that went
