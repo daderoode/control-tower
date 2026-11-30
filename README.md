@@ -66,7 +66,7 @@ The commands underneath, which leads and scripts use:
     tower repo add ~/src/catalogue --link https://github.com/example/bookshop
     tower milestone add "First shop pages" --repo R1 \
         --goal "A reader can find a book, see its page and save it."
-    tower lead add R1 --name "Catalogue Lead" --session cat-lead
+    tower lead add R1 --name catalogue-lead --session catalogue-lead
     tower task add --milestone M1 "Bookmarks page"
     tower ui
 
@@ -119,13 +119,20 @@ task's assignee, so unassign them first (`tower task unassign N`), as `tower tas
 --assignee` refuses a lead's session. The lead commands take the repo (`R1`) or one of its
 milestones (`M1`).
 `--name` is what the dashboard shows; `--session` is the Claude session name workers
-message the lead by. Both are one line of plain text, up to 200 characters, and the
-session is ASCII letters, digits, `-`, `_`, `.` and single spaces between words (Claude
-session names can have them, like "Catalogue Lead": quote such a name in commands; a
-mention stops at a space, so the dashboard names a new lead `<repo>-lead`, like
-`catalogue-lead`, the lead skill suggests that name to a session that has none, and leads
-already on the board keep their names);
-both are compared ignoring the case of ASCII letters. `--colour`
+message the lead by. Both are one line, up to 200 characters, that a post can mention
+whole: ASCII letters, digits, `-` and `_`, ending in a letter or digit. A mention stops at a
+space or a `.`, so `tower lead add` and `tower lead set` refuse a name or session with one
+and say the form that can be mentioned ("Catalogue Lead" is `catalogue-lead`); the dashboard
+names a new lead `<repo>-lead`, like `catalogue-lead`, and the lead skill suggests that name
+to a session that has none. A lead already on the board under a name with a space keeps it
+and still works by it (quote it in commands), and is told how to rename each time it
+attaches (the SessionStart hook and `tower lead attach`): `/rename catalogue-lead`, then
+`tower lead set R1 --name catalogue-lead --session catalogue-lead` and `tower lead attach
+R1`. A post that mentions only the start of such a name (`@Catalogue` for "Catalogue Lead")
+gets tower's reply on its thread: on the lead's own board, that it named the lead cut short,
+that the post reached the lead anyway and what to mention it by; on another board, which
+board to post on.
+Both are compared ignoring the case of ASCII letters. `--colour`
 picks the lead's colour from blue, purple, orange, teal, pink and green (the first three
 are the signed design's); without it the lead gets the first colour no lead has yet.
 
@@ -266,7 +273,8 @@ then every message oldest first, each its author and age (as on the full board: 
 "8m ago") above its full text. A message of `-` alone makes `tower post` read the message
 from stdin instead, so a message starting with `-` is never taken for an option. Authors
 (`--by`) are ASCII letters, digits, `-`, `_`, `.` and single spaces between words, so a lead
-posts as its session name, quoted when it has spaces (`--by "Catalogue Lead"`), and a
+from before leads were named without spaces posts as its session name, quoted (`--by
+"Catalogue Lead"`), and a
 lookalike such as a fullwidth or Cyrillic "manager" is refused (names already on the board
 still show). `manager` and `system` are refused in any case and spacing. Authors are
 compared ignoring ASCII case for colour: the lead's session or display name shows in the lead's colour; `dev`, `senior` and

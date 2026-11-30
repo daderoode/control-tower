@@ -68,6 +68,11 @@
 //! failures above. A send made only of tower's replies is not held: they go to a post's
 //! author, who had started.
 //!
+//! A name no worker has had that is all a mention reads of a lead's name or session, one from
+//! before #184 that a post cannot mention whole (`@Some` for "Some Lead"), is that lead cut
+//! short: on the post's own board the reply says so (`CUT_SHORT`), that the post reached the
+//! lead anyway and what to mention it by; another board's lead is told of as above.
+//!
 //! A post's author is told of every name in it no worker has had in one reply (#135): a send
 //! to such a name, past its grace, is judged one post at a time, each once it is
 //! `START_GRACE` old, and the posts from the first under that wait. So every such name in a
@@ -86,7 +91,7 @@ use anyhow::Result;
 
 use crate::board::{
     DELIVERY_FAILURE, Lead, MAX_MESSAGE_CHARS, OWNER_AUTHOR, RepoId, SYSTEM_AUTHOR, TaskId,
-    ThreadId, closed_worker_hint, hidden, mentioned,
+    ThreadId, closed_worker_hint, hidden, is_mention, mentioned,
 };
 use crate::store::Store;
 use crate::terminal::{Listed, Sent, Terminal};
@@ -119,6 +124,10 @@ pub const UNKNOWN_NAME: &str = "no worker is named ";
 /// lead of another board, who hears only its own board (#145): the reply goes to that
 /// author, and only to it.
 pub const OTHER_LEAD: &str = "a lead hears only its own board, so your post did not reach ";
+/// How tower's reply to a post's author starts after "@<author> " when the post's mention
+/// was only the start of the name of its own board's lead, a name from before #184 that a
+/// post cannot mention whole: the reply goes to that author, and only to it.
+pub const CUT_SHORT: &str = "a mention reads only part of the name of ";
 /// The most names one such reply lists.
 const UNKNOWN_NAMES_MAX: usize = 10;
 
@@ -147,6 +156,24 @@ pub struct LeadBoard {
 impl LeadBoard {
     fn is_lead(&self, name: &str) -> bool {
         name.eq_ignore_ascii_case(&self.lead.session) || name.eq_ignore_ascii_case(&self.lead.name)
+    }
+
+    /// This lead's name, else its session, that `name` (ignoring case) is all a mention
+    /// reads of, one a post cannot mention whole: "Some Lead" for `@Some` (#184).
+    fn cut_of(&self, name: &str) -> Option<&str> {
+        [&self.lead.name, &self.lead.session]
+            .into_iter()
+            .find(|full| {
+                !is_mention(full)
+                    && (mentioned(&format!("@{full}")).first())
+                        .is_some_and(|read| read.eq_ignore_ascii_case(name))
+            })
+            .map(String::as_str)
+    }
+
+    /// Whether `name` is this lead's name or session cut short (`cut_of`).
+    fn cut_short(&self, name: &str) -> bool {
+        self.cut_of(name).is_some()
     }
 }
 
@@ -287,19 +314,26 @@ pub fn plan(pending: &Pending) -> Vec<Batch> {
     workers
 }
 
-/// The author tower's reply `text` is for, when it is one (`UNKNOWN_NAME`, `OTHER_LEAD`).
+/// The author tower's reply `text` is for, when it is one (`UNKNOWN_NAME`, `CUT_SHORT`,
+/// `OTHER_LEAD`).
 fn replied_to(text: &str) -> Option<&str> {
     let (to, rest) = text.strip_prefix('@')?.split_once(' ')?;
-    (rest.starts_with(UNKNOWN_NAME) || rest.starts_with(OTHER_LEAD)).then_some(to)
+    [UNKNOWN_NAME, CUT_SHORT, OTHER_LEAD]
+        .iter()
+        .any(|start| rest.starts_with(start))
+        .then_some(to)
 }
 
 /// What a post's author is told in tower's one reply to it (#135): the names in it no
-/// worker on the board has had, and the other boards' leads it named (#145).
+/// worker on the board has had, the names that are only the start of its own board's
+/// lead's (#184), and the other boards' leads it named (#145), a name cut short too.
 #[derive(Debug)]
 struct Told {
     /// The post, as an index into `Pending::posts`.
     post: usize,
     names: Vec<String>,
+    /// Each name cut short of the post's own board's lead, with that lead's board.
+    cut: Vec<(String, LeadBoard)>,
     leads: Vec<LeadBoard>,
 }
 
@@ -311,6 +345,7 @@ fn told(list: &mut Vec<Told>, post: usize) -> &mut Told {
             list.push(Told {
                 post,
                 names: Vec::new(),
+                cut: Vec::new(),
                 leads: Vec::new(),
             });
             list.len() - 1
@@ -331,7 +366,7 @@ fn or_list(items: &[String]) -> String {
 /// How tower's reply addresses `author`: with a mention when the author's name is one (a
 /// lead's name with spaces is not; its board waiter brings it the reply anyway).
 fn addressed(author: &str) -> String {
-    if mentioned(&format!("@{author}")) == [author] {
+    if is_mention(author) {
         format!("@{author}")
     } else {
         format!("{author}:")
@@ -339,17 +374,63 @@ fn addressed(author: &str) -> String {
 }
 
 /// Tower's one reply to `author` for a post: of the names in it no worker on the board has
-/// had (`unknown_text`), then of the other boards' leads it named (`lead_text`).
+/// had (`unknown_text`), then of the names cut short of its own board's lead (`cut_text`),
+/// then of the other boards' leads it named (`lead_text`).
 fn reply_text(author: &str, told: &Told, terminal: &str) -> String {
-    let leads = lead_text(&told.leads);
-    if told.names.is_empty() {
-        return format!("{} {leads}", addressed(author));
+    let mut text = match told.names.as_slice() {
+        [] => addressed(author),
+        names => unknown_text(author, names, terminal),
+    };
+    // Each part starts with "a": a capital after a sentence, none after the address.
+    let mut sentence = !told.names.is_empty();
+    for part in [cut_text(&told.cut), lead_text(&told.leads)] {
+        match part.strip_prefix('a') {
+            Some(rest) if sentence => {
+                text.push_str(" A");
+                text.push_str(rest);
+            }
+            Some(_) => {
+                text.push(' ');
+                text.push_str(&part);
+            }
+            None => continue,
+        }
+        sentence = true;
     }
-    let names = unknown_text(author, &told.names, terminal);
-    match leads.strip_prefix('a') {
-        Some(rest) => format!("{names} A{rest}"),
-        None => names,
-    }
+    text
+}
+
+/// What tower's reply says of `cut`, the names in a post that are only the start of the
+/// name of its own board's lead, starting with `CUT_SHORT`: the name that was cut (the
+/// lead's name, or its session, said to be the lead's), that the post reached the lead
+/// anyway (a lead reads its whole board), and what to mention it by: its session, else its
+/// name, whichever a post can mention whole. Empty for none. A post's board has one lead,
+/// so the first entry's lead is every entry's.
+fn cut_text(cut: &[(String, LeadBoard)]) -> String {
+    let Some((first, board)) = cut.first() else {
+        return String::new();
+    };
+    let lead = &board.lead;
+    let names: Vec<String> = cut.iter().map(|(n, _)| format!("`@{n}`")).collect();
+    let whose = match board.cut_of(first) {
+        Some(full) if full != lead.name => {
+            format!("`{full}`, the session of `{}`, the lead", lead.name)
+        }
+        _ => format!("`{}`, the lead", lead.name),
+    };
+    let handle = [&lead.session, &lead.name]
+        .into_iter()
+        .find(|n| is_mention(n));
+    let mention = match handle {
+        Some(handle) => format!("Mention it as `@{handle}`."),
+        None => "It cannot be mentioned until it is renamed.".to_string(),
+    };
+    format!(
+        "{CUT_SHORT}{whose} of this board ({}), so {} named no one. Your post reached the lead \
+         all the same: a lead reads every post on its own board. {mention}",
+        board.repo,
+        or_list(&names)
+    )
 }
 
 /// Tower's reply to `author` for a post that named `names`, none of them a worker on the
@@ -377,7 +458,7 @@ fn unknown_text(author: &str, names: &[String], terminal: &str) -> String {
 fn lead_text(leads: &[LeadBoard]) -> String {
     let quoted: Vec<String> = (leads.iter().map(|l| &l.lead.session))
         .map(|s| {
-            if mentioned(&format!("@{s}")) == [s.as_str()] {
+            if is_mention(s) {
                 format!("`@{s}`")
             } else {
                 format!("`{s}`")
@@ -730,7 +811,11 @@ impl Deliver {
                     }
                 }
                 for &i in &batch.posts {
-                    told(&mut tells, i).leads.push(other.clone());
+                    // Unless the post named it by a name cut short too (#184).
+                    let tell = told(&mut tells, i);
+                    if !tell.leads.contains(other) {
+                        tell.leads.push(other.clone());
+                    }
                 }
                 log.push(format!(
                     "{n} post(s) name {}, the lead of {}, who hears only its own board; no item \
@@ -836,7 +921,20 @@ impl Deliver {
                 }
                 Sent::Failed(why) if gone && !pending.knows(&who) => {
                     for &i in &batch.posts {
-                        told(&mut tells, i).names.push(who.clone());
+                        // The start of a lead's name that a post cannot mention whole
+                        // (#184): the post's own board's lead first, then another board's,
+                        // told as any other board's lead is (#145).
+                        let own = pending.posts[i].repo;
+                        let lead = (pending.leads.iter())
+                            .filter(|l| l.cut_short(&who))
+                            .min_by_key(|l| l.repo != own);
+                        let tell = told(&mut tells, i);
+                        match lead {
+                            Some(l) if l.repo == own => tell.cut.push((who.clone(), l.clone())),
+                            Some(l) if !tell.leads.contains(l) => tell.leads.push(l.clone()),
+                            Some(_) => {}
+                            None => tell.names.push(who.clone()),
+                        }
                     }
                     format!(
                         "could not deliver {n} post(s) to {who}: {why}, a name no worker on \
@@ -897,13 +995,15 @@ impl Deliver {
                 continue;
             }
             let text = reply_text(&post.author, tell, terminal.name());
-            let what = match (tell.names.is_empty(), tell.leads.is_empty()) {
-                (false, true) => "the name(s) no worker has had",
-                (true, _) => "the lead(s) of another board it named",
-                (false, false) => {
-                    "the name(s) no worker has had and the lead(s) of another board it named"
-                }
-            };
+            let what: Vec<&str> = [
+                (!tell.names.is_empty()).then_some("the name(s) no worker has had"),
+                (!tell.cut.is_empty()).then_some("its lead's name cut short"),
+                (!tell.leads.is_empty()).then_some("the lead(s) of another board it named"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let what = what.join(" and ");
             log.push(match store.tower_reply(post.thread, &text, now) {
                 Ok(true) => format!("told {} in {} of {what}", post.author, post.thread),
                 Ok(false) => format!(
@@ -2519,6 +2619,137 @@ mod tests {
         assert!(f.drain_at(1_120).is_empty());
         assert_eq!(f.replies().len(), 1);
         assert!(f.items().is_empty(), "{:?}", f.items());
+    }
+
+    /// #184: a lead on the board from before the rule, named with a space, cannot be
+    /// mentioned whole: `@Catalogue Lead` reads as a mention of "Catalogue". Its author is
+    /// told that it named the board's lead cut short, that the post reached the lead anyway
+    /// and what to mention it by, not that no worker has the name; the reply reaches the
+    /// author, once, with no item for the owner. A worker of that name still gets its posts.
+    #[test]
+    fn a_mention_cut_short_of_the_boards_own_lead_tells_the_author_how_to_mention_it() {
+        let f = Fixture::new();
+        f.store()
+            .exec_sql("UPDATE lead SET name = 'Catalogue Lead' WHERE repo_id = 1");
+        f.post("dev-2", "@Catalogue Lead commit the design");
+        let log = f.drain();
+        assert!(
+            log.contains(&"told dev-2 in T1 of its lead's name cut short".to_string()),
+            "{log:?}"
+        );
+        let reply = "@dev-2 a mention reads only part of the name of `Catalogue Lead`, the lead \
+                     of this board (R1), so `@catalogue` named no one. Your post reached the \
+                     lead all the same: a lead reads every post on its own board. Mention it as \
+                     `@cat-lead`.";
+        assert_eq!(f.replies(), [reply]);
+        assert_eq!(f.drain(), ["delivered 1 post(s) to dev-2"]);
+        let prompts = f.prompts();
+        assert!(prompts.last().unwrap().starts_with("dev-2|"), "{prompts:?}");
+        assert!(prompts.last().unwrap().contains(reply), "{prompts:?}");
+        assert!(f.drain().is_empty());
+        // Its session cut short too: nothing mentions it until it is renamed.
+        f.store()
+            .exec_sql("UPDATE lead SET session = 'Catalogue Desk' WHERE repo_id = 1");
+        f.post("dev-2", "@Catalogue Desk and again");
+        f.drain();
+        let replies = f.replies();
+        assert_eq!(replies.len(), 2, "{replies:?}");
+        assert_eq!(
+            replies[1],
+            "@dev-2 a mention reads only part of the name of `Catalogue Lead`, the lead of \
+             this board (R1), so `@catalogue` named no one. Your post reached the lead all the \
+             same: a lead reads every post on its own board. It cannot be mentioned until it is \
+             renamed."
+        );
+        assert_eq!(f.drain(), ["delivered 1 post(s) to dev-2"]);
+        // A worker named as the lead's first word is a worker: it gets the post, no reply.
+        f.agents(&["dev-1", "dev-2", "catalogue"]);
+        f.post("dev-2", "@Catalogue you take the shelf");
+        assert_eq!(f.drain(), ["delivered 1 post(s) to catalogue"]);
+        assert_eq!(f.replies().len(), 2);
+        assert!(f.items().is_empty(), "{:?}", f.items());
+    }
+
+    /// #184: the same mention cut short of another board's lead is told as a mention of
+    /// that lead is (#145): which board to post on.
+    #[test]
+    fn a_mention_cut_short_of_another_boards_lead_tells_the_author_where_to_post() {
+        let f = with_shop_lead();
+        f.store().exec_sql(
+            "UPDATE lead SET name = 'Shop Lead', session = 'Shop Lead' WHERE repo_id = 2",
+        );
+        f.post("dev-2", "@Shop Lead can the API take a cart id?");
+        let log = f.drain();
+        assert!(
+            log.contains(&"told dev-2 in T1 of the lead(s) of another board it named".to_string()),
+            "{log:?}"
+        );
+        assert_eq!(
+            f.replies(),
+            [
+                "@dev-2 a lead hears only its own board, so your post did not reach `Shop Lead`: \
+              post on its board, R2, instead (`tower thread new \"Shop Lead\"`, or `tower \
+              post` to a thread there)."
+            ]
+        );
+        assert_eq!(f.drain(), ["delivered 1 post(s) to dev-2"]);
+        assert!(f.items().is_empty(), "{:?}", f.items());
+    }
+
+    /// One reply holds all three kinds, each a sentence: the names no worker has had, the
+    /// board's own lead cut short, the other boards' leads; and it is a reply to its author
+    /// (`replied_to`) whichever it starts with.
+    #[test]
+    fn one_reply_tells_of_unknown_names_a_lead_cut_short_and_other_leads() {
+        let cut = "mention reads only part of the name of `Some Lead`, the lead of this board \
+                   (R1), so `@some` named no one. Your post reached the lead all the same: a \
+                   lead reads every post on its own board. Mention it as `@some-lead`.";
+        let other = "lead hears only its own board, so your post did not reach `@shop-lead`: \
+                     post on its board, R2, instead (`tower thread new shop-lead`, or `tower \
+                     post` to a thread there).";
+        let mut told = Told {
+            post: 0,
+            names: Vec::new(),
+            cut: vec![("some".to_string(), lead(1, "Some Lead", "some-lead"))],
+            leads: Vec::new(),
+        };
+        let only = reply_text("dev-2", &told, "Rex");
+        assert_eq!(only, format!("@dev-2 a {cut}"));
+        assert_eq!(replied_to(&only), Some("dev-2"));
+        told.leads.push(lead(2, "Shop", "shop-lead"));
+        assert_eq!(
+            reply_text("dev-2", &told, "Rex"),
+            format!("@dev-2 a {cut} A {other}")
+        );
+        told.names.push("qa-x".to_string());
+        assert_eq!(
+            reply_text("dev-2", &told, "Rex"),
+            format!(
+                "{} A {cut} A {other}",
+                unknown_text("dev-2", &["qa-x".to_string()], "Rex")
+            )
+        );
+        // What a mention reads of a lead's name or session, ignoring case, and nothing of a
+        // lead a post can mention whole.
+        let some = lead(1, "Some Lead", "some-lead");
+        assert!(some.cut_short("some") && some.cut_short("SOME"));
+        assert!(!some.cut_short("some-lead") && !some.cut_short("lead"));
+        assert!(!lead(2, "Shop", "shop-lead").cut_short("shop"));
+        // Only its session cut short: the session is the name that was cut, and the lead's
+        // name, which a post can mention whole, is what to mention it by.
+        let told = Told {
+            post: 0,
+            names: Vec::new(),
+            cut: vec![("cat".to_string(), lead(1, "Catalogue", "Cat Desk"))],
+            leads: Vec::new(),
+        };
+        assert_eq!(
+            reply_text("dev-2", &told, "Rex"),
+            "@dev-2 a mention reads only part of the name of `Cat Desk`, the session of \
+             `Catalogue`, the lead of this board (R1), so `@cat` named no one. Your post \
+             reached the lead all the same: a lead reads every post on its own board. Mention \
+             it as `@Catalogue`."
+        );
     }
 
     /// The reply is advice to its author; when the author is closed before

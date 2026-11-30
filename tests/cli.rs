@@ -230,7 +230,7 @@ fn registers_leads_and_refuses_a_second_lead_either_way() {
         "add",
         "M1",
         "--name",
-        "Catalogue Lead",
+        "Catalogue-Lead",
         "--session",
         "cat-lead",
     ];
@@ -238,7 +238,7 @@ fn registers_leads_and_refuses_a_second_lead_either_way() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(
         text(&out.stdout),
-        "added lead Catalogue Lead (session cat-lead, colour blue) for R1\n"
+        "added lead Catalogue-Lead (session cat-lead, colour blue) for R1\n"
     );
     let out = tower(
         &db,
@@ -261,14 +261,14 @@ fn registers_leads_and_refuses_a_second_lead_either_way() {
     );
 
     let cases: [(&[&str], &str); 8] = [
-        (cat, "R1 already has a lead, Catalogue Lead"),
+        (cat, "R1 already has a lead, Catalogue-Lead"),
         (
             &[
                 "lead",
                 "add",
                 "M2",
                 "--name",
-                "Catalogue Lead",
+                "Catalogue-Lead",
                 "--session",
                 "x",
             ],
@@ -317,7 +317,7 @@ fn registers_leads_and_refuses_a_second_lead_either_way() {
     let out = tower(&db, &["lead", "add", "M3", "--name", "x", "--session", "y"]);
     assert_refused(&out, "M3 is in no repo yet; set its repo first");
     let r3 = in_repo(&db, "M3");
-    for (name, session) in [("Catalogue Lead", "new"), ("New Lead", "cat-lead")] {
+    for (name, session) in [("Catalogue-Lead", "new"), ("New-Lead", "cat-lead")] {
         let out = tower(
             &db,
             &["lead", "add", &r3, "--name", name, "--session", session],
@@ -341,7 +341,7 @@ fn changes_a_lead_and_refuses_what_add_refuses() {
         in_repo(&db, m);
     }
     for (m, name, session) in [
-        ("M1", "Catalogue Lead", "cat-lead"),
+        ("M1", "Catalogue-Lead", "cat-lead"),
         ("M2", "Checkout", "checkout-lead"),
     ] {
         let out = tower(
@@ -354,7 +354,7 @@ fn changes_a_lead_and_refuses_what_add_refuses() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(
         text(&out.stdout),
-        "lead of R1 is now Catalogue Lead (session cat-lead-two, colour blue)\n"
+        "lead of R1 is now Catalogue-Lead (session cat-lead-two, colour blue)\n"
     );
     let out = tower(
         &db,
@@ -385,7 +385,7 @@ fn changes_a_lead_and_refuses_what_add_refuses() {
         ),
         (
             &["lead", "set", "M1", "--session", "a  b"],
-            "has two spaces in a row",
+            "the lead session name \"a  b\" cannot be mentioned: @a  b reads as @a;",
         ),
         (
             &["lead", "set", "M1", "--colour", "red"],
@@ -567,7 +567,7 @@ fn hands_a_standalone_task_to_a_lead_and_refuses_what_cannot_be_handed() {
             "add",
             "M1",
             "--name",
-            "Kids Lead",
+            "Kids-Lead",
             "--session",
             "kids",
         ],
@@ -590,7 +590,7 @@ fn hands_a_standalone_task_to_a_lead_and_refuses_what_cannot_be_handed() {
     }
     assert_eq!(
         ok(&db, &["task", "hand", "2", "M1"]),
-        "handed task #2 to Kids Lead on M1; M1 is in progress, 1/2 tasks done (50%)\n"
+        "handed task #2 to Kids-Lead on M1; M1 is in progress, 1/2 tasks done (50%)\n"
     );
     let shown = ok(&db, &["milestone", "show", "M1"]);
     assert!(
@@ -938,7 +938,7 @@ fn refuses_a_tasks_assignee_as_a_leads_session_and_changes_nothing() {
     );
     assert_eq!(ok(&db, &["repo", "show", "R1"]), before);
     // A session that only contains the assignee's name is not it.
-    for session in ["dev-one-lead", "lead dev-one", "dev-ones"] {
+    for session in ["dev-one-lead", "lead-dev-one", "dev-ones"] {
         ok(&db, &["lead", "set", "R1", "--session", session]);
         let shown = ok(&db, &["repo", "show", "R1"]);
         assert!(shown.contains(&format!("(session {session}, ")), "{shown}");
@@ -1248,7 +1248,7 @@ fn threads_open_take_posts_and_resolve_with_evidence_then_refuse_posts() {
             "add",
             "M1",
             "--name",
-            "Catalogue Lead",
+            "Catalogue-Lead",
             "--session",
             "cat-lead",
         ][..],
@@ -1383,7 +1383,7 @@ fn blocks_and_unblocks_a_task_and_shows_its_doing_post() {
             "add",
             "M1",
             "--name",
-            "Cat Lead",
+            "Cat-Lead",
             "--session",
             "cat-lead",
         ],
@@ -1599,7 +1599,7 @@ fn task_show_lists_a_standalone_tasks_threads_in_a_repo_with_no_milestone() {
     let checkout = dir.path().join("shelf");
     std::fs::create_dir_all(checkout.join(".git")).unwrap();
     ok(&db, &["repo", "add", checkout.to_str().unwrap()]);
-    let lead = ["--name", "Shelf Lead", "--session", "shelf-lead"];
+    let lead = ["--name", "Shelf-Lead", "--session", "shelf-lead"];
     ok(&db, &[&["lead", "add", "R1"][..], &lead].concat());
     ok(&db, &["task", "add", "Sort the shelf", "--repo", "R1"]);
     let new = ["thread", "new", "shelf-lead", "--by", "dev-1"];
@@ -2064,8 +2064,12 @@ fn watch_restarts_itself_when_its_path_is_repointed_to_another_binary() {
     );
 }
 
+/// #184: a lead on the board from before the rule, whose session name has a space, still
+/// works by that name; `tower lead attach` tells it how to rename, and the rename it is
+/// told works. A new name or session a post cannot mention whole is refused with the form
+/// that can be.
 #[test]
-fn a_lead_session_name_with_spaces_works_end_to_end() {
+fn a_lead_from_before_the_rule_with_a_spaced_name_works_and_is_told_to_rename() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("board.db");
     ok(
@@ -2074,7 +2078,36 @@ fn a_lead_session_name_with_spaces_works_end_to_end() {
     );
     in_repo(&db, "M1");
     let cl = "Catalogue Lead";
-    ok(&db, &["lead", "add", "M1", "--name", cl, "--session", cl]);
+    let like = "use only ASCII letters, digits, \"-\" and \"_\", ending in a letter or digit, \
+                like catalogue-lead";
+    for (name, session, what) in [
+        (cl, "catalogue-lead", "lead name"),
+        ("catalogue-lead", cl, "lead session name"),
+    ] {
+        assert_refused(
+            &tower(
+                &db,
+                &["lead", "add", "M1", "--name", name, "--session", session],
+            ),
+            &format!(
+                "the {what} \"Catalogue Lead\" cannot be mentioned: @Catalogue Lead reads as \
+                 @Catalogue; {like}"
+            ),
+        );
+    }
+    assert_eq!(
+        Store::open(&db).unwrap().load().unwrap().milestones[0].lead,
+        None
+    );
+    ok(
+        &db,
+        &["lead", "add", "M1", "--name", "cat", "--session", "cat"],
+    );
+    // As a board from before the rule has it.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE lead SET name = ?1, session = ?1", [cl])
+        .unwrap();
     ok(&db, &["task", "add", "--milestone", "M1", "Bookmarks page"]);
     // Its board by session name, posting and resolving as it.
     ok(
@@ -2097,11 +2130,67 @@ fn a_lead_session_name_with_spaces_works_end_to_end() {
     ] {
         assert_refused(&tower(&db, &["post", "T1", "--by", by, "hi"]), why);
     }
-    assert_refused(
-        &tower(&db, &["lead", "set", "M1", "--session", "Catalogue  Desk"]),
-        "has two spaces in a row",
+    // Its colour changes under the old names; a new name or session like them does not.
+    ok(&db, &["lead", "set", "M1", "--colour", "teal"]);
+    for flag in ["--name", "--session"] {
+        assert_refused(
+            &tower(&db, &["lead", "set", "M1", flag, "Catalogue  Desk"]),
+            "cannot be mentioned: @Catalogue  Desk reads as @Catalogue; use only ASCII \
+             letters, digits, \"-\" and \"_\", ending in a letter or digit, like catalogue-desk",
+        );
+    }
+    // Attaching says how to rename, after what attach always says.
+    let claude = dir.path().join("claude");
+    test_exe::executable(
+        &claude,
+        "#!/bin/sh\n[ \"$1 $2\" = \"agents --json\" ] || exit 2\n\
+         cat \"$(dirname \"$0\")/sessions.json\"\n",
+    );
+    let attach = |name: &str| {
+        let list = format!(r#"[{{"sessionId":"sess-1","name":"{name}","kind":"interactive"}}]"#);
+        std::fs::write(dir.path().join("sessions.json"), list).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_tower"))
+            .args(["lead", "attach", "R1"])
+            .env("TOWER_DB", &db)
+            .env("TOWER_CLAUDE", &claude)
+            .env("CLAUDE_CODE_SESSION_ID", "sess-1")
+            .env("REX_SESSION", "session:7")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        text(&out.stdout)
+    };
+    assert_eq!(
+        attach(cl),
+        "attached Catalogue Lead as Claude session sess-1; posts on the board of R1 reach it \
+         through its board waiter (tower lead wait R1) and its Stop hook\n\
+         control-tower: your session name, \"Catalogue Lead\", cannot be mentioned whole in a \
+         post, so no one can address you by it. Rename: ask the owner to run /rename \
+         catalogue-lead in this session, then run tower lead set R1 --name catalogue-lead \
+         --session catalogue-lead and tower lead attach R1\n"
     );
     ok(&db, &["thread", "resolve", "T1", "--by", cl, "done"]);
+    // The rename it was told: then attaching says nothing more.
+    assert_eq!(
+        ok(
+            &db,
+            &[
+                "lead",
+                "set",
+                "R1",
+                "--name",
+                "catalogue-lead",
+                "--session",
+                "catalogue-lead"
+            ],
+        ),
+        "lead of R1 is now catalogue-lead (session catalogue-lead, colour teal)\n"
+    );
+    assert_eq!(
+        attach("catalogue-lead"),
+        "attached catalogue-lead as Claude session sess-1; posts on the board of R1 reach it \
+         through its board waiter (tower lead wait R1) and its Stop hook\n"
+    );
 }
 
 #[test]

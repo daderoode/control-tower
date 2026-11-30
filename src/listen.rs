@@ -564,8 +564,9 @@ pub const LISTED_ASK: Duration = Duration::from_secs(5);
 /// the same name (a fork, or a second `claude -n`, a separate process `claude agents
 /// --json` lists beside it) is told it is not the attached one, so two sessions never take
 /// turns as the lead. A `/clear` and a compaction are the same process going on, so they
-/// attach whatever the list says of the old id. A session that attaches is also told
-/// `outside`, the terminal module's notice for a session outside its terminal, when given:
+/// attach whatever the list says of the old id. A session that attaches under a name or
+/// session a post cannot mention whole is also told how to rename (`board::rename_notice`,
+/// #184), and `outside`, the terminal module's notice for a session outside its terminal, when given:
 /// after the rest. Errors (a
 /// board needing `tower upgrade`, `claude` failing) are the caller's to keep quiet: a hook
 /// can never stop a session from starting.
@@ -641,6 +642,10 @@ pub fn session_start(
         (Some("startup" | "clear"), _) => fresh,
         _ => resume,
     };
+    if let Some(notice) = crate::board::rename_notice(&lead, repo) {
+        text.push('\n');
+        text.push_str(&notice);
+    }
     if let Some(notice) = outside {
         text.push('\n');
         text.push_str(notice);
@@ -2155,6 +2160,59 @@ mod tests {
         assert!(!none.exists());
         // Input that is not a SessionStart's is an error for the caller to keep quiet.
         assert!(session_start(&db, "{}", None, None, never).is_err());
+    }
+
+    /// #184: a lead on the board from before the rule, under a session a post cannot mention
+    /// whole, is told how to rename each time it attaches, after how to resume and before
+    /// the terminal's notice. The lead of R1, whose names can be mentioned, is told nothing
+    /// more (`a_restarted_lead_is_attached_and_told_how_to_resume_by_source`).
+    #[test]
+    fn a_lead_a_post_cannot_mention_is_told_how_to_rename_when_it_attaches() {
+        let (_dir, db, mut store) = board();
+        store.exec_sql(
+            "UPDATE lead SET name = 'Other Lead', session = 'Other Lead' WHERE repo_id = 2",
+        );
+        let rename = "control-tower: your session name, \"Other Lead\", cannot be mentioned \
+                      whole in a post, so no one can address you by it. Rename: ask the owner \
+                      to run /rename other-lead in this session, then run tower lead set R2 \
+                      --name other-lead --session other-lead and tower lead attach R2";
+        for (n, source) in [(1, "startup"), (2, "resume"), (3, "compact")] {
+            let id = format!("sess-{n}");
+            let lists = claude_lists(&[(&id, "Other Lead")]);
+            let reply = session_start(
+                &db,
+                &start(&id, source, Some("Other Lead")),
+                Some("outside notice"),
+                None,
+                || Ok(lists.clone()),
+            );
+            let text = context(reply.unwrap()).unwrap();
+            assert!(
+                text.ends_with(&format!("\n{rename}\noutside notice")),
+                "{source}: {text}"
+            );
+            assert_eq!(text.matches("Rename:").count(), 1, "{source}: {text}");
+            assert_eq!(attached(&mut store, 2), Some(id), "{source}");
+        }
+        // Only its display name: the session is the name to take.
+        store.exec_sql("UPDATE lead SET session = 'other-lead' WHERE repo_id = 2");
+        let lists = claude_lists(&[("sess-4", "other-lead")]);
+        let reply = session_start(
+            &db,
+            &start("sess-4", "startup", Some("other-lead")),
+            None,
+            None,
+            || Ok(lists.clone()),
+        );
+        let text = context(reply.unwrap()).unwrap();
+        assert!(
+            text.ends_with(
+                "\ncontrol-tower: your name on the board, \"Other Lead\", cannot be mentioned \
+                 whole in a post, so no one can address you by it. Rename: tower lead set R2 \
+                 --name other-lead"
+            ),
+            "{text}"
+        );
     }
 
     #[test]

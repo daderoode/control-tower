@@ -1529,7 +1529,7 @@ mod tests {
         // Another milestone's lead, named on #1's thread, is no member either.
         let m2 = store.add_milestone("Checkout", "goal", None).unwrap();
         store
-            .lead_milestone(m2, "Checkout Lead", "checkout-lead", None)
+            .lead_milestone(m2, "Checkout-Lead", "checkout-lead", None)
             .unwrap();
         store.post_at(ThreadId(1), "cat-lead", "@checkout-lead see this", f.t0);
         // The watch's own messages name no one.

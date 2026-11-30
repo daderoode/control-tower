@@ -17,8 +17,8 @@ use crate::board::{
     Board, BoardOf, Colour, Criterion, FORGE_HOSTS, ForgeProject, Lead, Mention, Message,
     Milestone, MilestoneDetails, MilestoneId, OWNER_AUTHOR, OWNER_HANDLE, Repo, RepoId, RepoOf,
     Resolution, SYSTEM_AUTHOR, Stage, Subtask, Task, TaskDetails, TaskId, Thread, ThreadId,
-    ThreadStatus, Tone, check_author, check_line, check_link, check_message, check_session,
-    check_text, mentioned, no_lead_hint, tone_of,
+    ThreadStatus, Tone, check_author, check_lead, check_line, check_link, check_message,
+    check_session, check_text, mentioned, no_lead_hint, tone_of,
 };
 use crate::deliver::{LeadBoard, Pending, Post};
 use crate::watch::{Flag, Named, Signal};
@@ -2559,9 +2559,9 @@ impl Store {
     }
 
     /// Registers the lead of the repo `of` names, with the colour given or else the next
-    /// free one from the palette, and returns it with the repo. Refuses a repo that already
-    /// has a lead, and a name or session (both ignoring ASCII case) that already leads
-    /// another repo.
+    /// free one from the palette, and returns it with the repo. Refuses a name or session a
+    /// post cannot mention whole (`check_lead`, #184), a repo that already has a lead, and a
+    /// name or session (both ignoring ASCII case) that already leads another repo.
     pub fn add_lead(
         &mut self,
         of: RepoOf,
@@ -2569,7 +2569,7 @@ impl Store {
         session: &str,
         colour: Option<Colour>,
     ) -> Result<(Lead, RepoId)> {
-        let name = check_line("lead name", name)?;
+        let name = check_lead("lead name", name)?;
         let session = check_session(session)?;
         let cannot_write = self.cannot_write();
         let tx = self
@@ -2701,7 +2701,7 @@ impl Store {
         if name.is_none() && session.is_none() && colour.is_none() {
             bail!("nothing to change: give --name, --session or --colour");
         }
-        let name = name.map(|n| check_line("lead name", n)).transpose()?;
+        let name = name.map(|n| check_lead("lead name", n)).transpose()?;
         let session = session.map(check_session).transpose()?;
         let cannot_write = self.cannot_write();
         let tx = self
@@ -4858,7 +4858,7 @@ mod tests {
         let led = store.add_milestone("Led", "goal", None).unwrap();
         let unled = store.add_milestone("Unled", "goal", None).unwrap();
         store
-            .lead_milestone(led, "Kids Lead", "kids-lead", None)
+            .lead_milestone(led, "Kids-Lead", "kids-lead", None)
             .unwrap();
         let done = store.add_task(led, "done one").unwrap();
         store.set_task_stage(done, Stage::Done).unwrap();
@@ -4901,7 +4901,7 @@ mod tests {
         assert_eq!(board.standalone.len(), 1);
         assert_eq!(board.milestones[0].stage(), Stage::Done);
 
-        assert_eq!(store.hand_task(loose, led).unwrap().name, "Kids Lead");
+        assert_eq!(store.hand_task(loose, led).unwrap().name, "Kids-Lead");
         let board = store.load().unwrap();
         assert!(board.standalone.is_empty());
         let m = &board.milestones[0];
@@ -6075,22 +6075,22 @@ mod tests {
         let mut store = Store::open(&path).unwrap();
         let [m1, m2, m3] = ["a", "b", "c"].map(|t| store.add_milestone(t, "goal", None).unwrap());
         let cat = store
-            .lead_milestone(m1, " Catalogue Lead ", " cat-lead ", None)
+            .lead_milestone(m1, " Catalogue-Lead ", " cat-lead ", None)
             .unwrap();
         assert_eq!(
             cat,
             Lead {
-                name: "Catalogue Lead".into(),
+                name: "Catalogue-Lead".into(),
                 session: "cat-lead".into(),
                 colour: Some(Colour::Blue),
             }
         );
         let home = store
-            .lead_milestone(m2, "Checkout Lead", "checkout-lead", Some(Colour::Orange))
+            .lead_milestone(m2, "Checkout-Lead", "checkout-lead", Some(Colour::Orange))
             .unwrap();
         assert_eq!(home.colour, Some(Colour::Orange));
         let lab = store
-            .lead_milestone(m3, "Homelab Lead", "lab", None)
+            .lead_milestone(m3, "Homelab-Lead", "lab", None)
             .unwrap();
         assert_eq!(lab.colour, Some(Colour::Purple));
 
@@ -6107,33 +6107,33 @@ mod tests {
         let m1 = store.add_milestone("a", "goal", None).unwrap();
         let m2 = store.add_milestone("b", "goal", None).unwrap();
         store
-            .lead_milestone(m1, "Catalogue Lead", "cat-lead", None)
+            .lead_milestone(m1, "Catalogue-Lead", "cat-lead", None)
             .unwrap();
 
         let cases = [
             (
                 m1,
-                "Other Lead",
+                "Other-Lead",
                 "other",
-                "R1 already has a lead, Catalogue Lead; a repo has one lead",
+                "R1 already has a lead, Catalogue-Lead; a repo has one lead",
             ),
             (
                 m2,
-                "Catalogue Lead",
+                "Catalogue-Lead",
                 "other",
-                "Catalogue Lead already leads R1; a lead has one repo",
+                "Catalogue-Lead already leads R1; a lead has one repo",
             ),
             (
                 m2,
-                "catalogue LEAD",
+                "catalogue-LEAD",
                 "other",
-                "catalogue LEAD already leads R1; a lead has one repo",
+                "catalogue-LEAD already leads R1; a lead has one repo",
             ),
             (
                 m2,
-                "Other Lead",
+                "Other-Lead",
                 "cat-lead",
-                "the session cat-lead is already Catalogue Lead, the lead of R1; \
+                "the session cat-lead is already Catalogue-Lead, the lead of R1; \
                  a lead has one repo",
             ),
         ];
@@ -6231,7 +6231,7 @@ mod tests {
                     start.wait();
                     store.add_lead(
                         RepoOf::Milestone(MilestoneId(1)),
-                        &format!("Lead {i}"),
+                        &format!("Lead-{i}"),
                         &format!("s{i}"),
                         None,
                     )
@@ -6271,18 +6271,18 @@ mod tests {
     }
 
     #[test]
-    fn session_names_take_single_spaces_and_are_unique_ignoring_case() {
+    fn session_names_are_mentionable_and_unique_ignoring_case() {
         let (_dir, path) = temp_board();
         let mut store = Store::open(&path).unwrap();
         let [m1, m2] = ["a", "b"].map(|t| store.add_milestone(t, "goal", None).unwrap());
         for (bad, want) in [
             (
                 "cat  lead",
-                "the lead session name \"cat  lead\" has two spaces in a row",
+                "the lead session name \"cat  lead\" cannot be mentioned: @cat  lead reads as @cat;",
             ),
             (
                 "cat\u{a0}lead",
-                "the lead session name contains '\\u{a0}' (U+00A0)",
+                "the lead session name \"cat\\u{a0}lead\" cannot be mentioned: @cat",
             ),
         ] {
             let err = store.lead_milestone(m1, "Lead", bad, None).unwrap_err();
@@ -6300,16 +6300,104 @@ mod tests {
         );
     }
 
+    /// #184: a lead is added or renamed only under a name and session a post can mention
+    /// whole, and the refusal says the form that can be; nothing of a refused call is
+    /// stored. A lead on the board from before the rule keeps its names until it changes
+    /// them: its colour, or one of the two, can change while the other stays as it is.
+    #[test]
+    fn a_lead_name_or_session_a_post_cannot_mention_whole_is_refused() {
+        let (_dir, path) = temp_board();
+        let mut store = Store::open(&path).unwrap();
+        let [m1, m2] = ["a", "b"].map(|t| store.add_milestone(t, "goal", None).unwrap());
+        let like = |form: &str| {
+            format!(
+                "; use only ASCII letters, digits, \"-\" and \"_\", ending in a letter or \
+                 digit, like {form}"
+            )
+        };
+        for (name, session, want) in [
+            (
+                "Some Lead",
+                "some-lead",
+                "the lead name \"Some Lead\" cannot be mentioned: @Some Lead reads as @Some",
+            ),
+            (
+                "some-lead",
+                "Some Lead",
+                "the lead session name \"Some Lead\" cannot be mentioned: @Some Lead reads as \
+                 @Some",
+            ),
+        ] {
+            let err = store.lead_milestone(m1, name, session, None).unwrap_err();
+            assert_eq!(err.to_string(), format!("{want}{}", like("some-lead")));
+        }
+        let err = store
+            .lead_milestone(m1, "Some", "some.lead", None)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "the lead session name \"some.lead\" cannot be mentioned: @some.lead is no \
+                 mention{}",
+                like("some-lead")
+            )
+        );
+        assert_eq!(lead_of_board(&store.load().unwrap(), m1), None);
+
+        // A lead from before the rule, as an older board has it.
+        store.lead_milestone(m1, "some", "some-lead", None).unwrap();
+        store
+            .lead_milestone(m2, "Other", "other-lead", None)
+            .unwrap();
+        store.exec_sql(
+            "UPDATE lead SET name = 'Some Lead', session = 'Some Lead' WHERE repo_id = 1",
+        );
+        let of = || RepoOf::Milestone(m1);
+        for (name, session) in [(Some("Some Desk"), None), (None, Some("Some Desk"))] {
+            let err = store.set_lead(of(), name, session, None).unwrap_err();
+            assert!(
+                err.to_string().ends_with(&like("some-desk")),
+                "{name:?} {session:?}: {err}"
+            );
+        }
+        let (lead, _) = store
+            .set_lead(of(), None, None, Some(Colour::Teal))
+            .unwrap();
+        assert_eq!(
+            (lead.name.as_str(), lead.session.as_str(), lead.colour),
+            ("Some Lead", "Some Lead", Some(Colour::Teal))
+        );
+        let (lead, _) = store.set_lead(of(), Some("some-lead"), None, None).unwrap();
+        assert_eq!(
+            (lead.name.as_str(), lead.session.as_str()),
+            ("some-lead", "Some Lead")
+        );
+        // The rename the lead is told of: both to the form the refusal gives.
+        let (lead, _) = store
+            .set_lead(of(), Some("some-lead"), Some("some-lead"), None)
+            .unwrap();
+        assert_eq!(
+            (lead.name.as_str(), lead.session.as_str()),
+            ("some-lead", "some-lead")
+        );
+        // The other lead, whose names a post can mention, is as it was.
+        let other = lead_of_board(&store.load().unwrap(), m2).unwrap();
+        assert_eq!(
+            (other.name.as_str(), other.session.as_str()),
+            ("Other", "other-lead")
+        );
+    }
+
     #[test]
     fn sets_a_lead_by_the_same_rules_as_add() {
         let (_dir, path) = temp_board();
         let mut store = Store::open(&path).unwrap();
         let [m1, m2, m3] = ["a", "b", "c"].map(|t| store.add_milestone(t, "goal", None).unwrap());
         store
-            .lead_milestone(m1, "Catalogue Lead", "cat-lead", None)
+            .lead_milestone(m1, "Catalogue-Lead", "cat-lead", None)
             .unwrap();
         store
-            .lead_milestone(m2, "Checkout Lead", "checkout-lead", None)
+            .lead_milestone(m2, "Checkout-Lead", "checkout-lead", None)
             .unwrap();
 
         // The session died and came back under a new name: only the session changes.
@@ -6319,7 +6407,7 @@ mod tests {
         assert_eq!(
             lead,
             Lead {
-                name: "Catalogue Lead".into(),
+                name: "Catalogue-Lead".into(),
                 session: "cat-lead-two".into(),
                 colour: Some(Colour::Blue),
             }
@@ -6327,20 +6415,20 @@ mod tests {
         let (lead, _) = store
             .set_lead(
                 RepoOf::Milestone(m1),
-                Some("Cat Lead"),
+                Some("Cat-Lead"),
                 None,
                 Some(Colour::Green),
             )
             .unwrap();
         assert_eq!(
             (lead.name.as_str(), lead.colour),
-            ("Cat Lead", Some(Colour::Green))
+            ("Cat-Lead", Some(Colour::Green))
         );
         // Its own name or session again, in another case, is not a clash with itself.
         store
             .set_lead(
                 RepoOf::Milestone(m1),
-                Some("cat lead"),
+                Some("cat-lead"),
                 Some("Cat-Lead-Two"),
                 None,
             )
@@ -6348,7 +6436,7 @@ mod tests {
         assert_eq!(
             lead_of_board(&store.load().unwrap(), m1).unwrap(),
             Lead {
-                name: "cat lead".into(),
+                name: "cat-lead".into(),
                 session: "Cat-Lead-Two".into(),
                 colour: Some(Colour::Green),
             }
@@ -6375,23 +6463,24 @@ mod tests {
             ),
             (
                 m1,
-                Some("CHECKOUT LEAD"),
+                Some("CHECKOUT-LEAD"),
                 None,
-                "CHECKOUT LEAD already leads R2; a lead has one repo",
+                "CHECKOUT-LEAD already leads R2; a lead has one repo",
             ),
             (
                 m1,
                 None,
                 Some("Checkout-Lead"),
-                "the session Checkout-Lead is already Checkout Lead, the lead of R2; a lead has one repo",
+                "the session Checkout-Lead is already Checkout-Lead, the lead of R2; a lead has one repo",
             ),
             (m1, Some(" "), None, "the lead name is empty"),
             (
                 m1,
                 None,
                 Some("a  b"),
-                "the lead session name \"a  b\" has two spaces in a row; use single spaces \
-                 between words",
+                "the lead session name \"a  b\" cannot be mentioned: @a  b reads as @a; use \
+                 only ASCII letters, digits, \"-\" and \"_\", ending in a letter or digit, like \
+                 a-b",
             ),
         ];
         for (m, name, session, want) in cases {
@@ -6401,7 +6490,7 @@ mod tests {
             assert_eq!(err.to_string(), want);
         }
         let board = store.load().unwrap();
-        assert_eq!(lead_of_board(&board, m1).unwrap().name, "cat lead");
+        assert_eq!(lead_of_board(&board, m1).unwrap().name, "cat-lead");
         assert_eq!(lead_of_board(&board, m2).unwrap().session, "checkout-lead");
         assert_eq!(lead_of_board(&board, m3), None);
     }
@@ -6564,7 +6653,7 @@ mod tests {
         assert!(board.repos[0].folded && board.milestones[0].folded);
         // Starting a lead on a repo that has its lead is refused, writing none.
         let err = store
-            .start_repo_lead("two", "g", r, |m| format!("Two {m}"))
+            .start_repo_lead("two", "g", r, |m| format!("two-{m}"))
             .unwrap_err();
         assert_eq!(
             format!("{err:#}"),
@@ -6596,7 +6685,7 @@ mod tests {
         let mut store = Store::open(&path).unwrap();
         let r = store.add_repo(&checkout, None).unwrap();
         let (m, lead) = store
-            .start_repo_lead("one", "g", r, |m| format!("One {m}"))
+            .start_repo_lead("one", "g", r, |m| format!("one-{m}"))
             .unwrap();
         // Nothing else uses them: both go, in one write.
         let removed = store.undo_start(m, Some((r, &lead.session))).unwrap();
@@ -6605,7 +6694,7 @@ mod tests {
         assert!(board.milestones.is_empty() && board.repos[0].lead.is_none());
         // A lead that has attached and a milestone with a task stay.
         let (m, lead) = store
-            .start_repo_lead("two", "g", r, |m| format!("Two {m}"))
+            .start_repo_lead("two", "g", r, |m| format!("two-{m}"))
             .unwrap();
         store.add_task(m, "t").unwrap();
         store.exec_sql("UPDATE lead SET claude_session = 'sess-1'");
@@ -7655,10 +7744,10 @@ mod tests {
         let mut store = Store::open(path).unwrap();
         let [m1, m2, _m3] = ["a", "b", "c"].map(|t| store.add_milestone(t, "goal", None).unwrap());
         store
-            .lead_milestone(m1, "Catalogue Lead", "cat-lead", None)
+            .lead_milestone(m1, "Catalogue-Lead", "cat-lead", None)
             .unwrap();
         store
-            .lead_milestone(m2, "Checkout Lead", "checkout-lead", None)
+            .lead_milestone(m2, "Checkout-Lead", "checkout-lead", None)
             .unwrap();
         store.add_task(m1, "one").unwrap();
         store.add_task(m1, "two").unwrap();

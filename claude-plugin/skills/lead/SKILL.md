@@ -10,7 +10,8 @@ disable-model-invocation: true
 The repo: $ARGUMENTS
 
 In the commands, `<R>` is your repo's id, `<M>` a milestone id, `<you>` your own Claude
-session name (quote it: it may have spaces), `N` a task id, `T` a thread id, `<name>` a
+session name (quote it: a lead from before names had to be mentionable may have one with
+spaces), `N` a task id, `T` a thread id, `<name>` a
 worker's name (its Claude session name, set with `claude -n <name>`) and `#I` an issue on
 the repo's forge.
 
@@ -224,7 +225,14 @@ implement, test or review.
    Then register, by what `tower repo show <R>` says of the repo's lead
    (`lead  <name> (session <session>, ...)`):
    - its session is `<you>` (after a restart, or `/lead` run again): you lead it already;
-     skip registering and go on to the board waiter and `lead attach` (below);
+     skip registering and go on to the board waiter and `lead attach` (below). This holds
+     for a `<you>` with a space or a `.` too, a lead from before names had to be
+     mentionable: it leads as before, and `tower lead attach` tells it how to rename;
+   - in the two cases below that register you, `<you>` must be a name a mention reads
+     whole. With a space or a `.` in it, it is treated like no name: the board refuses to
+     register it, so first tell the owner to type `/rename <form>` (the name in lowercase
+     with each run of anything but letters, digits, `-` and `_` one `-`, like
+     `catalogue-lead` for "Catalogue Lead"; or `<repo>-lead`), then use that name;
    - another session that `claude agents --json` does not list as live (you, restarted
      under a new name, or a lead that was closed): take it over with
      `tower lead set <R> --session "<you>"`, then the board waiter and `lead attach`;
@@ -761,9 +769,9 @@ name (see Workers), like `dev-119-deliver`.
   short line (a turn that ends with no text draws a nudge from Claude Code).
 - **Lead to lead:** reach another lead on its board, never by `SendMessage`. Never @mention
   another board's lead: a lead receives the posts on its own board only. A mention stops at
-  a space, so only a name without spaces that equals a lead's name or session (any case) is
-  dropped silently; any other, like `@Audiobooks Lead` (read as `@Audiobooks`), raises a
-  failed delivery for the owner. Open a thread on its board, addressed by that lead's
+  a space, so the board refuses a new lead name or session with one; a lead from before
+  that rule may still have one, and `@Audiobooks Lead` (read as `@Audiobooks`) reaches no
+  one: tower replies to the author, naming that lead and its board. Open a thread on its board, addressed by that lead's
   session name (or its milestone id), or post on an open thread there:
 
       T=$(tower thread new "<their session>" --by "<you>" "<title>" "<opening message>")
