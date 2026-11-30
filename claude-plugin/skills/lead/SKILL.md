@@ -192,13 +192,7 @@ implement, test or review.
    (suggest `<repo>-lead`, as the dashboard names the leads it starts: the repo's short
    name, its main checkout's folder name in lowercase with each run of anything but
    letters and digits one `-`, then `-lead`, like `catalogue-lead`, or `my-app-v2-lead` for
-   `My App.v2`), then use that name. A name with a space or a `.` (any name a mention would
-   not read whole) is treated like no name, unless the repo's lead is already registered
-   under it: the board refuses to register it, so before registering tell the owner to type
-   `/rename <form>` (the name in lowercase with each run of anything but letters, digits,
-   `-` and `_` one `-`, like `catalogue-lead` for "Catalogue Lead"; or `<repo>-lead`), then
-   use that name. A lead already registered under such a name leads as before, and
-   `tower lead attach` tells it how to rename.
+   `My App.v2`), then use that name.
    Then find `<R>`:
    - from a repo id, it is that id. If `tower repo show <R>` says its path is not set, ask
      the owner once for its main checkout. Record the path with
@@ -231,7 +225,14 @@ implement, test or review.
    Then register, by what `tower repo show <R>` says of the repo's lead
    (`lead  <name> (session <session>, ...)`):
    - its session is `<you>` (after a restart, or `/lead` run again): you lead it already;
-     skip registering and go on to the board waiter and `lead attach` (below);
+     skip registering and go on to the board waiter and `lead attach` (below). This holds
+     for a `<you>` with a space or a `.` too, a lead from before names had to be
+     mentionable: it leads as before, and `tower lead attach` tells it how to rename;
+   - in the two cases below that register you, `<you>` must be a name a mention reads
+     whole. With a space or a `.` in it, it is treated like no name: the board refuses to
+     register it, so first tell the owner to type `/rename <form>` (the name in lowercase
+     with each run of anything but letters, digits, `-` and `_` one `-`, like
+     `catalogue-lead` for "Catalogue Lead"; or `<repo>-lead`), then use that name;
    - another session that `claude agents --json` does not list as live (you, restarted
      under a new name, or a lead that was closed): take it over with
      `tower lead set <R> --session "<you>"`, then the board waiter and `lead attach`;

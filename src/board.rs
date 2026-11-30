@@ -360,7 +360,8 @@ pub fn mention_form(name: &str) -> String {
 /// Checks a lead's name or session (`what` names it) as it is written to the board: one
 /// line (`check_line`, which trims it) that a post can mention whole (`is_mention`), so
 /// every lead can be mentioned by the name the board shows (#184). The refusal says the
-/// form that can be (`mention_form`). Checked on writes only: a lead already on the board
+/// form that can be (`mention_form`), and names a character that is not ASCII, which may
+/// look like one that is. Checked on writes only: a lead already on the board
 /// under another name is read and found as it is, and told how to rename (`rename_notice`).
 pub fn check_lead(what: &str, value: &str) -> Result<String> {
     let name = check_line(what, value)?;
@@ -368,13 +369,10 @@ pub fn check_lead(what: &str, value: &str) -> Result<String> {
         return Ok(name);
     }
     // A lookalike (a fullwidth or Cyrillic letter) reads as the name it copies: name it.
-    if let Some(c) = name.chars().find(|c| !c.is_ascii()) {
-        bail!(
-            "the {what} contains {c:?} (U+{:04X}); a lead is mentioned by it, so use only \
-             {MENTION_CHARS}",
-            c as u32
-        );
-    }
+    let odd = match name.chars().find(|c| !c.is_ascii()) {
+        Some(c) => format!(" ({c:?} is U+{:04X}, not ASCII)", c as u32),
+        None => String::new(),
+    };
     let at = format!("@{name}");
     let reads = match mentioned(&at).first() {
         Some(read) => format!("reads as @{read}"),
@@ -385,15 +383,16 @@ pub fn check_lead(what: &str, value: &str) -> Result<String> {
         form => format!(", like {form}"),
     };
     bail!(
-        "the {what} {name:?} cannot be mentioned: @{name} {reads}; use only {MENTION_CHARS}, \
-         ending in a letter or digit{like}"
+        "the {what} {name:?} cannot be mentioned: @{name} {reads}{odd}; use only \
+         {MENTION_CHARS}, ending in a letter or digit{like}"
     )
 }
 
 /// What a lead already on the board is told when it attaches (the SessionStart hook, `tower
 /// lead attach`) while a post cannot mention its name or session whole (#184): how to
-/// rename, to its session when that can be mentioned, else to `mention_form` of its session
-/// or name. `None` for a lead that can be mentioned by both.
+/// rename: its name to its session when that can be mentioned; else its session to
+/// `mention_form` of it, and its name with it unless the name can be mentioned as it is.
+/// `None` for a lead that can be mentioned by both.
 pub fn rename_notice(lead: &Lead, repo: RepoId) -> Option<String> {
     let session = is_mention(&lead.session);
     if session && is_mention(&lead.name) {
@@ -411,10 +410,15 @@ pub fn rename_notice(lead: &Lead, repo: RepoId) -> Option<String> {
         .map(|n| mention_form(n))
         .find(|f| !f.is_empty())
         .unwrap_or_else(|| "<repo>-lead".to_string());
+    // A name a post can mention stays: only the session changes.
+    let name = match is_mention(&lead.name) {
+        true => String::new(),
+        false => format!(" --name {form}"),
+    };
     Some(format!(
         "control-tower: your session name, \"{}\", cannot be mentioned whole in a post, so no \
          one can address you by it. Rename: ask the owner to run /rename {form} \
-         in this session, then run tower lead set {repo} --name {form} --session {form} and \
+         in this session, then run tower lead set {repo}{name} --session {form} and \
          tower lead attach {repo}",
         lead.session
     ))
@@ -2329,13 +2333,15 @@ mod tests {
             ),
             (
                 "cat-l\u{435}ad",
-                "the lead name contains 'е' (U+0435); a lead is mentioned by it, so use only \
-                 ASCII letters, digits, \"-\" and \"_\"",
+                "the lead name \"cat-l\u{435}ad\" cannot be mentioned: @cat-l\u{435}ad reads as \
+                 @cat-l ('\u{435}' is U+0435, not ASCII); use only ASCII letters, digits, \"-\" \
+                 and \"_\", ending in a letter or digit, like cat-l-ad",
             ),
             (
                 "ｃａｔ-lead",
-                "the lead name contains 'ｃ' (U+FF43); a lead is mentioned by it, so use only \
-                 ASCII letters, digits, \"-\" and \"_\"",
+                "the lead name \"ｃａｔ-lead\" cannot be mentioned: @ｃａｔ-lead is no mention \
+                 ('ｃ' is U+FF43, not ASCII); use only ASCII letters, digits, \"-\" and \"_\", \
+                 ending in a letter or digit, like lead",
             ),
             ("  ", "the lead name is empty"),
         ] {
@@ -2377,6 +2383,14 @@ mod tests {
              post, so no one can address you by it. Rename: ask the owner to run /rename \
              some-lead in this session, then run tower lead set R2 --name some-lead --session \
              some-lead and tower lead attach R2"
+        );
+        // Only the session: the name, which a post can mention, stays as it is.
+        assert_eq!(
+            rename_notice(&lead("Catalogue", "Cat Desk"), RepoId(1)).unwrap(),
+            "control-tower: your session name, \"Cat Desk\", cannot be mentioned whole in a \
+             post, so no one can address you by it. Rename: ask the owner to run /rename \
+             cat-desk in this session, then run tower lead set R1 --session cat-desk and tower \
+             lead attach R1"
         );
         // Only the name: the session is the name to take, with no /rename.
         assert_eq!(

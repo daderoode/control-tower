@@ -6282,7 +6282,7 @@ mod tests {
             ),
             (
                 "cat\u{a0}lead",
-                "the lead session name contains '\\u{a0}' (U+00A0)",
+                "the lead session name \"cat\\u{a0}lead\" cannot be mentioned: @cat",
             ),
         ] {
             let err = store.lead_milestone(m1, "Lead", bad, None).unwrap_err();
