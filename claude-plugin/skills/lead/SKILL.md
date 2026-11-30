@@ -255,9 +255,9 @@ implement, test or review.
       a post is unread, then ends, and its end wakes you; it has no time limit, so an idle
       board never wakes you. A worker's progress post is its task's doing line and asks
       nothing of you: it never ends your waiter and is not among your unread (it is on the
-      board, in `tower thread show`). One waiter per repo: a new one stops the one before it, and
-      the stopped one's end wakes you too, so arm one only as these steps say, never just
-      in case.
+      board, in `tower thread show`). One waiter per repo: a new one stops the one before
+      it, and the stopped one's end wakes you too, so arm one only as these steps say,
+      never just in case.
    2. `tower lead attach <R>`. It checks with Claude Code that this session carries the name
       you registered, so register first and keep the names in step (after a `/rename`,
       `tower lead set <R> --session "<new name>"`, then attach), and records your session,
@@ -280,10 +280,10 @@ implement, test or review.
    the waiter failed: read its output file (its path is in the notice) instead of arming
    it again, and say why on the board if you cannot fix it. Do not report the re-arm in
    words, and when nothing it brought changes anything for the owner, end the turn with no
-   text (principle 12). When your session restarts, resumes, clears, compacts or forks under your
-   registered name, the control-tower plugin's SessionStart hook attaches it again by
-   itself (the checks `tower lead attach` makes) and says at once what to do; do what it
-   says. After a fresh start or a `/clear` it has you arm your board waiter and ask the
+   text (principle 12). When your session restarts, resumes, clears, compacts or forks
+   under your registered name, the control-tower plugin's SessionStart hook attaches it
+   again by itself (the checks `tower lead attach` makes) and says at once what to do; do
+   what it says. After a fresh start or a `/clear` it has you arm your board waiter and ask the
    owner to run this skill again (`/control-tower:lead <R>`): only the owner starts it.
    After a compaction it names what to re-read (this skill's Who you are table and
    Principles, the repo's SDLC, the standing context, your memory) and your board's state:
@@ -976,12 +976,13 @@ waiter then leaves out those items' changes up to that moment, so your own activ
 wakes you; a later change to the same item (the owner's review of the PR you just opened)
 and any other item's are reported as ever. A mark hides everything on the item since the
 last poll, whoever did it, not only what you did: the owner's comment on the PR a few
-minutes before your push is left out with the push. So in the same turn you mark an item,
-read it whole (`gh pr view 12 --comments`, or the MR's notes) and act on what you find.
-The mark reaches 5 seconds past that moment, for clocks that differ, so mark at once: a
-change someone else makes to the same item in those 5 seconds is left out too. On GitHub a branch or tag you marked is left
-out whole for the next poll or two, as a moved ref carries no time. Mark only what you
-did: never mark something to quieten it.
+minutes before your push is left out with the push. So mark first, then read the item
+whole (`gh pr view 12 --comments`, or the MR's notes) and act on what you find: a read
+from earlier in the turn does not count, as what landed between it and the mark is hidden
+too. The mark reaches 5 seconds past that moment, for clocks that differ, so mark at once:
+a change someone else makes to the same item in those 5 seconds is left out too. On
+GitHub a branch or tag you marked is left out whole for the next poll or two, as a moved
+ref carries no time. Mark only what you did: never mark something to quieten it.
 
 ## External trackers
 

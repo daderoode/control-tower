@@ -324,7 +324,8 @@ doing line. Its first line is where the task's first open thread stands, under t
 thread's header on the board; the task detail and `tower task show` show it whole. While
 the task is blocked its reason shows there instead; its detail keeps the doing line and
 shows the reason on a "blocked" row of its own. With no progress post yet there is no
-doing line.
+doing line. A progress post wakes no lead and is not among its unread posts (How posts
+reach a lead), so a question, a finding or done is a plain or `--handoff` post.
 
     tower post T1 --by dev-2 --handoff "done: staged, tests and checks below"
 
@@ -909,11 +910,11 @@ board, in `tower thread show` and on the dashboard:
 - **One cursor:** the board keeps, per lead, the last post it has been told of. A post is
   unread while it is on the lead's board, after that cursor and not the lead's own (by its
   name or session, ignoring case), not a progress post, and not the watch's own posts in a
-  "Lead not listening" thread, which are about the lead, for the owner (the owner's reply there is unread like
-  any post). No board transaction is held while a line is written, and the cursor moves only
-  from where the teller read it, so `unread` and the Stop hook telling at once may name a
-  post twice but never skip one. `tower thread show` reads a thread without moving it. A new
-  lead starts the cursor at the newest post.
+  "Lead not listening" thread, which are about the lead, for the owner (the owner's reply
+  there is unread like any post). No board transaction is held while a line is written,
+  and the cursor moves only from where the teller read it, so `unread` and the Stop hook
+  telling at once may name a post twice but never skip one. `tower thread show` reads a
+  thread without moving it. A new lead starts the cursor at the newest post.
 - **Newest waiter wins:** a waiter writes its process id in the lock file, and one started
   while another holds the lock stops that one (SIGTERM, then SIGKILL after 3 seconds) and
   takes over, so a re-arm always works, even over one orphaned by a Claude Code that went

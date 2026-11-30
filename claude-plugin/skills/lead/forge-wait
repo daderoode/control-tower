@@ -12,9 +12,9 @@
 # open or merge) and ends: a key is '#12' (an issue or PR), '!6' (a GitLab MR) or a branch
 # or tag name. The waiter leaves out a marked item's changes up to its mark and 5 seconds
 # after it, for clocks that differ. Every session shares one forge login, so that is
-# everything on the item since the last poll, whoever did it: the lead reads the item
-# whole in the turn it marks it. A later change to it, and any other item's, is still
-# reported.
+# everything on the item since the last poll, whoever did it: the lead marks first, then
+# reads the item whole (a read from before the mark does not count). A later change to
+# it, and any other item's, is still reported.
 # A branch or tag moved on GitHub carries no time, so it is left out while its mark lives:
 # until the since cursor passes it, one poll or two.
 set -o pipefail

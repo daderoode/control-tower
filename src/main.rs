@@ -66,6 +66,8 @@ enum Command {
         text: String,
         /// Post it as a progress post: the doing line of the task the thread is linked to,
         /// where its thread stands on the board, until a later one. Plain posts never are.
+        /// A progress post wakes no lead and is not among its unread posts, so a question,
+        /// a finding or done is a plain or --handoff post.
         #[arg(long)]
         progress: bool,
         /// Post it as a hand-off post: the work now waits on the lead (a done post, or one
@@ -1593,8 +1595,9 @@ mod tests {
         assert!(all.contains(
             "A mark hides everything on the item since the last poll, whoever did it, not only \
              what you did: the owner's comment on the PR a few minutes before your push is left \
-             out with the push. So in the same turn you mark an item, read it whole (`gh pr \
-             view 12 --comments`, or the MR's notes) and act on what you find."
+             out with the push. So mark first, then read the item whole (`gh pr view 12 \
+             --comments`, or the MR's notes) and act on what you find: a read from earlier in \
+             the turn does not count, as what landed between it and the mark is hidden too."
         ));
     }
 
