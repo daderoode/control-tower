@@ -5031,6 +5031,12 @@ impl Forge {
     }
 }
 
+/// The time `seconds` from now as the forges write it, like "2026-11-30T10:00:45Z".
+fn seconds_from_now(seconds: i64) -> String {
+    let at = chrono::Utc::now() + chrono::Duration::seconds(seconds);
+    at.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
 #[test]
 fn the_forge_waiter_leaves_out_what_the_lead_marked_as_its_own_on_github() {
     let f = Forge::new("github.com");
@@ -5090,9 +5096,10 @@ fn the_forge_waiter_leaves_out_what_the_lead_marked_as_its_own_on_github() {
         )
     );
 
-    // A mark hides its item's past, not its future: #12 merged after the mark is reported.
-    // The marked branch, new on origin, is left out; another new branch is reported.
-    let later = "2999-01-01T00:00:00Z";
+    // A mark hides its item's past, not its future: #12 merged 45 s after the mark (the
+    // owner's quick merge) is reported. The marked branch, new on origin, is left out;
+    // another new branch is reported.
+    let later = &seconds_from_now(45);
     f.fixture("issues.json", &issues(&format!("\"{later}\""), later));
     let before = f.push("mine-branch");
     let other = f.push("other-branch");
@@ -5101,7 +5108,7 @@ fn the_forge_waiter_leaves_out_what_the_lead_marked_as_its_own_on_github() {
         (
             Some(0),
             format!(
-                "#12 PR merged 2999-01-01T00:00:00Z: Sort the shelves\n\
+                "#12 PR merged {later}: Sort the shelves\n\
                  new branch other-branch at {other}\n"
             )
         )
@@ -5139,7 +5146,7 @@ fn the_forge_waiter_leaves_out_what_the_lead_marked_as_its_own_on_gitlab() {
              "title": "A typo on the cover"}]"#,
     );
     // The lead pushed fix/6-sort, opened MR !6 and commented on it; someone commented on
-    // issue #9 in the same window, and approved !6 after the mark.
+    // issue #9 in the same window, and approved !6 45 s after the mark.
     let event = |id: u32, at: &str, action: &str, rest: &str| {
         format!(
             r#"{{"id": {id}, "created_at": "{at}", "author": {{"username": "owner"}},
@@ -5169,7 +5176,6 @@ fn the_forge_waiter_leaves_out_what_the_lead_marked_as_its_own_on_gitlab() {
             "commented on",
             &note("MergeRequest", 6),
         ),
-        event(5, "2999-01-01T00:00:00.000Z", "approved", mr),
     ];
     f.fixture("events.json", &format!("[{}]", events.join(",")));
 
@@ -5177,14 +5183,19 @@ fn the_forge_waiter_leaves_out_what_the_lead_marked_as_its_own_on_gitlab() {
         f.wait(&["--mine", "!6", "fix/6-sort"]),
         (Some(0), String::new())
     );
+    // Marked, so now is the mark's time: the approval lands 45 s after it.
+    let later = seconds_from_now(45).replace('Z', ".000Z");
+    let all = [&events[..], &[event(5, &later, "approved", mr)]].concat();
+    f.fixture("events.json", &format!("[{}]", all.join(",")));
     assert_eq!(
         f.wait(&[]),
         (
             Some(0),
-            "owner commented on Issue #9 2026-11-30T10:00:02.000Z\n\
-             owner approved MR !6: Sort the shelves 2999-01-01T00:00:00.000Z\n\
-             #9 issue opened 2026-11-30T10:00:07Z: A typo on the cover\n"
-                .to_string()
+            format!(
+                "owner commented on Issue #9 2026-11-30T10:00:02.000Z\n\
+                 owner approved MR !6: Sort the shelves {later}\n\
+                 #9 issue opened 2026-11-30T10:00:07Z: A typo on the cover\n"
+            )
         )
     );
 }

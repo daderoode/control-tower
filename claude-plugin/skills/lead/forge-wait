@@ -10,8 +10,9 @@
 # copy in the git directory that leads wrote and ran before this file existed.
 # `bash <this file> --mine <key>...` marks what the lead itself just did (after its push,
 # open or merge) and ends: a key is '#12' (an issue or PR), '!6' (a GitLab MR) or a branch
-# or tag name. The waiter leaves out a marked item's changes up to its mark (and a minute,
-# for clocks that differ): a later change to it, and any other item's, is still reported.
+# or tag name. The waiter leaves out a marked item's changes up to its mark and 5 seconds
+# after it, for clocks that differ: anyone's change to it in those seconds is left out
+# too. A later change to it, and any other item's, is still reported.
 # A branch or tag moved on GitHub carries no time, so it is left out while its mark lives:
 # until the since cursor passes it, one poll or two.
 set -o pipefail
@@ -23,7 +24,7 @@ failing="$g/control-tower-forge-failing" err="$g/control-tower-forge-error"
 pidf="$g/control-tower-forge-pid" mine="$g/control-tower-forge-mine"
 if [ "$1" = --mine ] && [ $# -gt 1 ]; then
   shift
-  t=$(perl -MPOSIX -e 'print strftime("%Y-%m-%dT%H:%M:%SZ", gmtime(time + 60))')
+  t=$(perl -MPOSIX -e 'print strftime("%Y-%m-%dT%H:%M:%SZ", gmtime(time + 5))')
   { awk -F'\t' -v s="$(cat "$since" 2> /dev/null)" '$1 >= s' "$mine" 2> /dev/null
     for k; do printf '%s\t%s\n' "$t" "$k"; done; } > "$mine.new" && mv "$mine.new" "$mine"
   exit
