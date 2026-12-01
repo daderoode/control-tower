@@ -112,12 +112,13 @@ killed before that look leaves an empty lock file, which the next `tower repo re
 what the owner's inbox listed of those messages: need-you and unread awareness items, not
 read ones.
 
-Each repo has one lead, and each lead one repo, leading every milestone in it: `tower lead
-add` refuses a second lead on a repo, a lead name or session that already leads
-another one, and a session that is any task's assignee, naming the tasks: a lead is never a
-task's assignee, so unassign them first (`tower task unassign N`), as `tower task set
---assignee` refuses a lead's session. The lead commands take the repo (`R1`) or one of its
-milestones (`M1`).
+Each repo has one lead. `tower lead add` registers a lead on its home repo, where it leads
+every milestone: it refuses a second lead on a repo, a session that is any task's assignee,
+naming the tasks (a lead is never a task's assignee, so unassign them first with `tower
+task unassign N`, as `tower task set --assignee` refuses a lead's session), and a lead name
+or session that already leads a repo, naming `tower lead join`: a lead that leads a repo
+joins another, it is never added to it. The lead commands take the repo (`R1`) or one of
+its milestones (`M1`); `join` and `leave` take the repo.
 `--name` is what the dashboard shows; `--session` is the Claude session name workers
 message the lead by. Both are one line, up to 200 characters, that a post can mention
 whole: ASCII letters, digits, `-` and `_`, ending in a letter or digit. A mention stops at a
@@ -140,7 +141,32 @@ are the signed design's); without it the lead gets the first colour no lead has 
 
 `tower lead set` changes a lead's `--name`, `--session` or `--colour` by the same rules,
 for example when its Claude session was restarted under a new name, or another session
-takes over the repo: the message board belongs to the repo, so its threads stay.
+takes over: the message board belongs to the repo, so its threads stay. It changes the lead
+itself, so every repo it leads in one step, whichever of them the command names, and says
+so: "lead of R1, and of R2 it joined, is now ...".
+
+    tower lead join R2 --milestone M4 --milestone M5 --said "lead the checkout piece too"
+
+`tower lead join` is how a lead comes to lead a second repo, for a piece of work that
+touches more than its home repo. The lead runs it from its own Claude session, which says
+who is joining. It is refused without the owner's words (`--said`), from a session no lead
+attached, for a repo that has any lead (to hand a repo over, stop its lead and take it off
+with `tower lead remove` first), without a milestone, and for a milestone that is not in
+that repo. A join posts the owner's words on that repo's board, in a "Lead joined" thread,
+and records the piece: the milestones named, the only ones of that repo the lead works.
+In this version it is not switched on yet: after its checks it is refused with "joining
+needs the next tower", and writes nothing, until `tower lead wait` covers a joined repo.
+
+    tower lead leave R2
+
+`tower lead leave` gives a joined repo up once the piece there is finished. It is refused
+for the lead's home repo, and while anything is in the way, naming each: a piece milestone
+not Done, a piece task with an assignee, a post on that repo's board the lead has not read
+(`tower lead unread R2`), an open thread about a piece milestone or one of its tasks, as in
+"checkout-lead cannot leave R2 yet: M4 is not Done; #7 is assigned to dev-7-cart". The
+board then posts the leave to you on that repo's board, in a "Lead left" thread, and the
+join goes with its read cursor, its piece and its lock file. The lead keeps its name and
+its home repo, and R2 has no lead until one starts there or joins it.
 
     tower lead remove R5
 
@@ -153,7 +179,11 @@ lead's, so an @mention of it later tells the post's author, not you. It says wha
 went, like "removed the lead of R5, Old (session old-lead, colour blue); its milestones,
 tasks and threads stay for the next lead (tower lead add R5); resolved T7, its "Lead not
 listening" thread". It refuses a repo with no lead, and one whose board waiter runs: a
-session still leads it then, so close that session first. To retire a repo and its lead
+session still leads it then, so close that session first. It refuses too a lead that still
+leads repos it joined, naming them (it leaves each first, with `tower lead leave`), and a
+joined repo itself, which is left, not removed; `tower repo remove` refuses a lead's home
+repo the same way, and `tower milestone set --repo` a milestone of a piece, which stays in
+the repo joined for it until the lead leaves. To retire a repo and its lead
 together, remove its abandoned standalone tasks (`tower task remove`), move its milestones,
 then `tower repo remove`.
 

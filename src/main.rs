@@ -214,7 +214,8 @@ enum MilestoneCommand {
 
 #[derive(Subcommand)]
 enum LeadCommand {
-    /// Register the lead of a repo. A repo has one lead, and a lead one repo.
+    /// Register the lead of a repo, its home repo. A repo has one lead; a session that
+    /// already leads a repo is refused, and joins another with tower lead join.
     Add {
         /// The repo it leads, like R2, or a milestone of it, like M2.
         repo: RepoOf,
@@ -230,7 +231,7 @@ enum LeadCommand {
         #[arg(long)]
         colour: Option<Colour>,
     },
-    /// Change the lead of a repo: any of its name, session and colour, by the same rules as
+    /// Change a lead, on every repo it leads: any of its name, session and colour, by the same rules as
     /// add (for example after its Claude session was restarted under a new name). The
     /// repo's threads stay: the board is the repo's.
     Set {
@@ -248,10 +249,35 @@ enum LeadCommand {
     },
     /// Take a repo's lead off the board, for a lead nobody runs any more: the repo, its
     /// milestones, tasks and threads stay for the next lead (tower lead add). Refused while
-    /// a board waiter for the repo runs, as a session still leads it then.
+    /// a board waiter for the repo runs, as a session still leads it then, and while the
+    /// lead still leads repos it joined: it leaves each first (tower lead leave).
     Remove {
         /// The repo it leads, like R2, or a milestone of it, like M2.
         repo: RepoOf,
+    },
+    /// Join another repo for a piece of work, beside the home repo, on the owner's words:
+    /// the lead runs it from its own Claude session. The repo must have no lead. It posts
+    /// the owner's words on that repo's board and records the piece: the milestones named,
+    /// the only ones of that repo the lead works. Not switched on yet: after its checks it
+    /// is refused until tower lead wait covers a joined repo.
+    Join {
+        /// The repo to join, like R2.
+        repo: RepoId,
+        /// A milestone of that repo in the piece, like M4; repeat it for each.
+        #[arg(long = "milestone")]
+        milestones: Vec<MilestoneId>,
+        /// The owner's words asking for the join, quoted as they were said.
+        #[arg(long)]
+        said: Option<String>,
+    },
+    /// Leave a repo the lead joined, once its piece there is finished: refused while a
+    /// piece milestone is not Done, a piece task is assigned, a post on that repo's board is
+    /// unread or a thread on the piece is open, naming each, and for the home repo. The
+    /// board posts the leave to the owner on that repo's board; the lead keeps its name, and
+    /// the repo has no lead until one starts there or joins it.
+    Leave {
+        /// The joined repo to leave, like R2.
+        repo: RepoId,
     },
     /// Record the lead's Claude session, so its Stop hook knows it is the lead and the
     /// watch can tell whether it is listening. The lead runs it from its own Claude
@@ -1207,9 +1233,49 @@ fn run(cli: Cli) -> Result<()> {
             session,
             colour,
         }) => {
-            let (lead, repo) =
-                Store::open(&path)?.set_lead(repo, name.as_deref(), session.as_deref(), colour)?;
-            println!("lead of {repo} is now {}", describe(&lead));
+            let mut store = Store::open(&path)?;
+            let (lead, repo) = store.set_lead(repo, name.as_deref(), session.as_deref(), colour)?;
+            // It changed on every repo it leads: its home repo first, whichever was named.
+            let repos = store.lead_repos(RepoOf::Repo(repo))?;
+            let repo = repos.home;
+            let joined: Vec<String> = (repos.joined.iter()).map(|j| j.repo.to_string()).collect();
+            let also = if joined.is_empty() {
+                String::new()
+            } else {
+                format!(", and of {} it joined,", joined.join(", "))
+            };
+            println!("lead of {repo}{also} is now {}", describe(&lead));
+        }
+        Command::Lead(LeadCommand::Join {
+            repo,
+            milestones,
+            said,
+        }) => {
+            let session = std::env::var("CLAUDE_CODE_SESSION_ID")
+                .ok()
+                .filter(|v| !v.is_empty());
+            let lead = Store::open(&path)?.check_join(
+                session.as_deref(),
+                repo,
+                &milestones,
+                said.as_deref(),
+            )?;
+            // Until a lead's waiter and Stop hook cover a joined repo (#192), a join would
+            // make it the lead of a board it does not hear.
+            bail!(
+                "{} can join {repo}, but joining needs the next tower: this one's tower lead \
+                 wait does not cover a joined repo yet, so nothing was written",
+                lead.name
+            );
+        }
+        Command::Lead(LeadCommand::Leave { repo }) => {
+            let (lead, thread) = Store::open(&path)?.leave_lead(repo)?;
+            control_tower::listen::forget_stream(&path, repo)?;
+            println!(
+                "{} left {repo}; the owner is told in {thread}, and {repo} has no lead until \
+                 one starts there (tower lead add {repo}) or joins it",
+                lead.name
+            );
         }
         Command::Lead(LeadCommand::Remove { repo }) => {
             let mut store = Store::open(&path)?;

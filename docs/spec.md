@@ -130,7 +130,7 @@ Signed off by the owner on 2026-12-01 ("signed off, go"), with the owner's decis
     - one `lead` row per session: name and session (unique), colour, its Claude session, turns, its quiet and failed-turn state, its home repo, and its not-listening episode;
     - one row per repo it leads: the repo (its primary key, so a repo can never have two leads), the lead, and that repo's read cursor.
   - **The migration** folds the one-row-per-repo leads of before into this with nothing lost. It is tested on a populated board, every cursor and episode included.
-  - **The piece is recorded.** A join names the piece's milestones in that repo, stored on the join. They are the only milestones of that repo the lead works. The home repo is led whole, so a piece needs no record there (lead decision, 2026-12-01).
+  - **The piece is recorded.** A join names the piece's milestones in that repo, stored on the join. They are the only milestones of that repo the lead works. The home repo is led whole, so a piece needs no record there (lead decision, 2026-12-01). A milestone of a piece stays in the repo joined for it: `tower milestone set --repo` is refused for it until the lead leaves (lead decision, 2026-12-01).
   - **The lead is the only session that writes to the owner** about every repo it leads (lead decision, 2026-12-01).
 - **Joining**
   - `tower lead join <R2> --milestone <M> [--milestone ...] --said "<the owner's words>"`. The owner names the repo. The command is refused without the quote, and it posts the quote on R2's board.
@@ -155,7 +155,7 @@ Signed off by the owner on 2026-12-01 ("signed off, go"), with the owner's decis
   - **Delivery:** one lead on several boards is one recipient. The reply that a lead hears only its own board (section 3a, Lead to lead) never fires for the same lead.
 - **Takeover, rename and handover**
   - `tower lead set --session/--name` acts on the lead and all its repos in one step.
-  - `tower lead remove` on a lead with joined repos is refused until it has left them.
+  - `tower lead remove` on a lead with joined repos is refused until it has left them. So is `tower repo remove` of its home repo, which would take the lead with it (lead decision, 2026-12-01).
 - **Names** stay `<home repo>-lead` (#92), and must be mentionable (#184).
 
 ## 4. Work mechanics
