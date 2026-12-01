@@ -64,6 +64,12 @@ tag's date, and a new empty Unreleased goes above it.
   A lead of one repo keeps its steps. For every lead: a board waiter that fails with a
   board error right after a tower upgrade is armed again once, and reported only if the
   new one fails too. The README says the same for the owner.
+- `tower lead attach` names the board waiter with no repo (`tower lead wait`) to a lead of
+  several repos, whichever of them the command names; a lead of one repo is told `tower
+  lead wait R1`, as before (#194).
+- `tower lead leave` does not count a piece milestone with no tasks as not Done: it has
+  nothing open and cannot be marked Done, so a piece cut short before its first task can
+  be left (#194).
 
 ### Fixed
 

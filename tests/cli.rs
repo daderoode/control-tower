@@ -5345,11 +5345,12 @@ fn lead_join_posts_the_owners_words_and_leave_set_and_remove_know_a_joined_repo(
         &run(me, &["lead", "remove", "R1"]),
         "Catalogue still leads R2, which it joined: it leaves first, with tower lead leave R2",
     );
+    // A piece milestone with a task open is in the way (one with no tasks is not).
+    let task = store.add_task(MilestoneId(2), "basket").unwrap();
     assert_refused(
         &run(me, &["lead", "leave", "R2"]),
         "Catalogue cannot leave R2 yet: M2 is not Done",
     );
-    let task = store.add_task(MilestoneId(2), "basket").unwrap();
     store.set_task_stage(task, Stage::Done).unwrap();
     store.mark_milestone_done(MilestoneId(2)).unwrap();
     let out = run(me, &["lead", "leave", "R2"]);

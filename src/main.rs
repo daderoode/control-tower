@@ -710,6 +710,32 @@ fn asking_lead(store: &mut Store, command: &str) -> Result<RepoId> {
     })
 }
 
+/// What `tower lead attach` says: who is attached, and the board waiter that brings it its
+/// posts. A lead of one repo is told the waiter of that repo, as it always was; a lead of
+/// several (`repos`: its home repo, then the repos it joined) is told the one with no repo,
+/// which covers them all, never the waiter of the one repo the command named: armed beside
+/// the other, that one would stop it and leave the lead listening to one board.
+fn attached_line(name: &str, session: &str, repo: RepoId, repos: &[RepoId]) -> String {
+    let (boards, wait) = match repos {
+        [] | [_] => (
+            format!("the board of {repo}"),
+            format!("tower lead wait {repo}"),
+        ),
+        _ => {
+            let listed: Vec<String> = repos.iter().map(|r| r.to_string()).collect();
+            let (last, rest) = listed.split_last().expect("several repos");
+            (
+                format!("the boards of {} and {last}", rest.join(", ")),
+                "tower lead wait, with no repo, which covers every repo it leads".to_string(),
+            )
+        }
+    };
+    format!(
+        "attached {name} as Claude session {session}; posts on {boards} reach it through its \
+         board waiter ({wait}) and its Stop hook"
+    )
+}
+
 /// What `tower repo remove` says it removed: "removed R5: its lead Old Lead (session
 /// old-lead), 1 thread, 2 messages, 0 inbox items".
 fn removed_line(repo: RepoId, r: &Removed) -> String {
@@ -1361,11 +1387,8 @@ fn run(cli: Cli) -> Result<()> {
                     .context("cannot ask claude who is asking, so the session is not attached")?;
             check_asker(&json, &session, &lead, repo)?;
             let lead = store.attach_lead(repo, &session)?;
-            println!(
-                "attached {} as Claude session {session}; posts on the board of {repo} reach \
-                 it through its board waiter (tower lead wait {repo}) and its Stop hook",
-                lead.name
-            );
+            let repos = store.lead_repos(RepoOf::Repo(repo))?.repos();
+            println!("{}", attached_line(&lead.name, &session, repo, &repos));
             if let Some(notice) = control_tower::board::rename_notice(&lead, repo) {
                 println!("{notice}");
             }
@@ -1714,6 +1737,35 @@ mod tests {
              --comments`, or the MR's notes) and act on what you find: a read from earlier in \
              the turn does not count, as what landed between it and the mark is hidden too."
         ));
+    }
+
+    /// #194's QA: a lead of several repos attaches first and then arms, so what attach says
+    /// is the last thing it reads before arming: it names the waiter with no repo, never
+    /// `tower lead wait R2`, which would stop the waiter of every repo. A lead of one repo
+    /// is told what it always was.
+    #[test]
+    fn attach_names_the_waiter_of_every_repo_to_a_lead_of_several() {
+        let (r1, r2, r3) = (RepoId(1), RepoId(2), RepoId(3));
+        assert_eq!(
+            attached_line("cat-lead", "sess-1", r1, &[r1]),
+            "attached cat-lead as Claude session sess-1; posts on the board of R1 reach it \
+             through its board waiter (tower lead wait R1) and its Stop hook"
+        );
+        // Whichever of its repos the command names.
+        for named in [r1, r2] {
+            assert_eq!(
+                attached_line("cat-lead", "sess-1", named, &[r1, r2]),
+                "attached cat-lead as Claude session sess-1; posts on the boards of R1 and R2 \
+                 reach it through its board waiter (tower lead wait, with no repo, which \
+                 covers every repo it leads) and its Stop hook"
+            );
+        }
+        let three = attached_line("cat-lead", "sess-1", r3, &[r1, r2, r3]);
+        assert!(
+            three.contains("posts on the boards of R1, R2 and R3 reach it"),
+            "{three}"
+        );
+        assert!(!three.contains("tower lead wait R"), "{three}");
     }
 
     /// #194, spec 3b: the skill teaches a lead to join a repo only on the owner's words,

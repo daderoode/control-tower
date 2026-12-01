@@ -173,7 +173,7 @@ covers R2 now, with no re-arm". With no such waiter running it says to arm one.
 `tower lead leave` gives a joined repo up once the piece there is finished. The lead runs
 it from its own Claude session, as it does a join: any other session is refused. It is
 refused for the lead's home repo, and while anything is in the way, naming each: a piece milestone
-not Done, a piece task with an assignee, a post on that repo's board the lead has not read
+not Done (one with no tasks has nothing open and is not counted), a piece task with an assignee, a post on that repo's board the lead has not read
 (`tower lead unread R2`), an open thread about a piece milestone or one of its tasks, as in
 "checkout-lead cannot leave R2 yet: M4 is not Done; #7 is assigned to dev-7-cart". The
 board then posts the leave to you on that repo's board, in a "Lead left" thread, and the

@@ -288,7 +288,8 @@ implement, test or review.
    with no repo are yours alone: they are run from your own attached Claude session, which
    says whose they are, and refused from any other. `tower lead unread` reads every board,
    your home repo's first, each line naming its board (`[R2 T3 #12] dev-12-ui: <first
-   words>`), and then says whether your waiter runs or which repos have none.
+   words>`), and then says that your waiter runs, or which repos have no waiter when it
+   covers only some; with no waiter at all it says nothing more, and you arm one.
    `tower lead wait` holds the lock of every repo you lead and reads that set afresh on
    every look, so a join or a leave needs no re-arm. From then on, wherever these steps
    say `tower lead unread <R>` or `tower lead wait <R>`, run the form with no repo. Never
@@ -1055,8 +1056,12 @@ this skill holds there except what this section changes.
   no repo (Starting, step 1); the waiter you had for `<R>` alone is stopped by it, and its
   end is a routine wake.
 - **After a join,** before any work there: `tower repo show <R2>` prints the repo's main
-  checkout, `$C2` below, and its forge link (if its path is not set, ask the owner once,
-  then `tower repo set <R2> --path "<checkout>"`). Read that repo's SDLC and follow it for
+  checkout and its forge link (if its path is not set, ask the owner once, then
+  `tower repo set <R2> --path "<checkout>"`). In the commands below `$C2` stands for that
+  checkout's absolute path: write the path out, or set it in the same command
+  (`C2="<checkout>" && git -C "$C2" status`), never leave it to an earlier command. A
+  variable holds from one command to the next no more than a `cd` does, and with `$C2`
+  empty `git -C ""` and `cd ""` run on your home repo without a word. Read that repo's SDLC and follow it for
   the work there, as you follow your home repo's at home. Check the folder holding `$C2`
   is one Claude trusts before a worker starts there (Workers), and arm that repo's forge
   waiter (below).
