@@ -143,7 +143,7 @@ Signed off by the owner on 2026-12-01 ("signed off, go"), with the owner's decis
   - **Commands name their repo** (`gh -R`, `git -C`). The lead keeps one forge waiter per joined repo, armed from that repo's main checkout. R2's workers start on R2's main checkout.
   - **Threads:** a thread opened by a lead's session name goes on its home board. On a joined repo the lead opens threads about the piece's tasks and milestones only (lead decision, 2026-12-01).
 - **Leaving**
-  - `tower lead leave <R2>` is refused while any of the piece's milestones is not Done, any of its tasks is assigned, any post on R2 is one the lead has not read, or any thread on the piece is open. Each refusal names what is in the way. Unread means here what it means everywhere: a post the lead has not read (lead decision, 2026-12-01).
+  - `tower lead leave <R2>` is refused while any of the piece's milestones is not Done, any of its tasks is assigned, any post on R2 is one the lead has not read, or any thread on the piece is open. Each refusal names what is in the way. A piece milestone with no tasks has nothing open and cannot be marked Done, so it is not counted as not Done (lead decision, 2026-12-01). Unread means here what it means everywhere: a post the lead has not read (lead decision, 2026-12-01).
   - It is also refused for the home repo.
   - It never retires the lead's name. The board posts the leave to the owner itself, on R2's board, as a plain post mentioning the owner (lead decision, 2026-12-01).
   - A leave drops the join with its cursor and lock. R2 then has no lead until one starts there or joins it (lead decision, 2026-12-01).

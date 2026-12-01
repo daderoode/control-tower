@@ -54,6 +54,23 @@ tag's date, and a new empty Unreleased goes above it.
 - `tower lead set` changes the lead on every repo it leads; `tower lead remove` and `tower
   repo remove` of a home repo are refused while the lead still leads repos it joined, and
   `tower milestone set --repo` for a milestone of a piece (#191).
+- The lead skill teaches leading a piece of work across repos, in a new Joined repos
+  section (#194, part of #141): a lead joins a repo only on the owner's words, quoted;
+  once it leads several repos it attaches and then arms the one board waiter with no
+  repo; in a joined repo it works the piece only, passes a post outside it to the owner
+  once, quotes that repo's own grant before a merge or release, names the repo in its
+  commands (`gh -R`, `git -C`), keeps a forge waiter per repo armed from that repo's main
+  checkout and starts that repo's workers from it; it leaves when the piece is finished.
+  A lead of one repo keeps its steps. For every lead: a board waiter that fails with a
+  board error right after a tower upgrade is armed again once, and reported only if the
+  new one fails too. The README says the same for the owner.
+- `tower lead attach` names the board waiter with no repo (`tower lead wait`) to a lead of
+  several repos, whichever of them the command names; a lead of one repo is told `tower
+  lead wait R1`, as before (#194).
+- `tower lead leave` does not count a piece milestone with no tasks as not Done: it has
+  nothing open and cannot be marked Done, so a piece cut short before its first task can
+  be left, and the leave's post to the owner says which of the piece's milestones are done
+  and which had no tasks (#194).
 
 ### Fixed
 

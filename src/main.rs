@@ -710,6 +710,32 @@ fn asking_lead(store: &mut Store, command: &str) -> Result<RepoId> {
     })
 }
 
+/// What `tower lead attach` says: who is attached, and the board waiter that brings it its
+/// posts. A lead of one repo is told the waiter of that repo, as it always was; a lead of
+/// several (`repos`: its home repo, then the repos it joined) is told the one with no repo,
+/// which covers them all, never the waiter of the one repo the command named: armed beside
+/// the other, that one would stop it and leave the lead listening to one board.
+fn attached_line(name: &str, session: &str, repo: RepoId, repos: &[RepoId]) -> String {
+    let (boards, wait) = match repos {
+        [] | [_] => (
+            format!("the board of {repo}"),
+            format!("tower lead wait {repo}"),
+        ),
+        _ => {
+            let listed: Vec<String> = repos.iter().map(|r| r.to_string()).collect();
+            let (last, rest) = listed.split_last().expect("several repos");
+            (
+                format!("the boards of {} and {last}", rest.join(", ")),
+                "tower lead wait, with no repo, which covers every repo it leads".to_string(),
+            )
+        }
+    };
+    format!(
+        "attached {name} as Claude session {session}; posts on {boards} reach it through its \
+         board waiter ({wait}) and its Stop hook"
+    )
+}
+
 /// What `tower repo remove` says it removed: "removed R5: its lead Old Lead (session
 /// old-lead), 1 thread, 2 messages, 0 inbox items".
 fn removed_line(repo: RepoId, r: &Removed) -> String {
@@ -1361,11 +1387,8 @@ fn run(cli: Cli) -> Result<()> {
                     .context("cannot ask claude who is asking, so the session is not attached")?;
             check_asker(&json, &session, &lead, repo)?;
             let lead = store.attach_lead(repo, &session)?;
-            println!(
-                "attached {} as Claude session {session}; posts on the board of {repo} reach \
-                 it through its board waiter (tower lead wait {repo}) and its Stop hook",
-                lead.name
-            );
+            let repos = store.lead_repos(RepoOf::Repo(repo))?.repos();
+            println!("{}", attached_line(&lead.name, &session, repo, &repos));
             if let Some(notice) = control_tower::board::rename_notice(&lead, repo) {
                 println!("{notice}");
             }
@@ -1714,6 +1737,140 @@ mod tests {
              --comments`, or the MR's notes) and act on what you find: a read from earlier in \
              the turn does not count, as what landed between it and the mark is hidden too."
         ));
+    }
+
+    /// #194's QA: a lead of several repos attaches first and then arms, so what attach says
+    /// is the last thing it reads before arming: it names the waiter with no repo, never
+    /// `tower lead wait R2`, which would stop the waiter of every repo. A lead of one repo
+    /// is told what it always was.
+    #[test]
+    fn attach_names_the_waiter_of_every_repo_to_a_lead_of_several() {
+        let (r1, r2, r3) = (RepoId(1), RepoId(2), RepoId(3));
+        assert_eq!(
+            attached_line("cat-lead", "sess-1", r1, &[r1]),
+            "attached cat-lead as Claude session sess-1; posts on the board of R1 reach it \
+             through its board waiter (tower lead wait R1) and its Stop hook"
+        );
+        // Whichever of its repos the command names.
+        for named in [r1, r2] {
+            assert_eq!(
+                attached_line("cat-lead", "sess-1", named, &[r1, r2]),
+                "attached cat-lead as Claude session sess-1; posts on the boards of R1 and R2 \
+                 reach it through its board waiter (tower lead wait, with no repo, which \
+                 covers every repo it leads) and its Stop hook"
+            );
+        }
+        let three = attached_line("cat-lead", "sess-1", r3, &[r1, r2, r3]);
+        assert!(
+            three.contains("posts on the boards of R1, R2 and R3 reach it"),
+            "{three}"
+        );
+        assert!(!three.contains("tower lead wait R"), "{three}");
+    }
+
+    /// #194, spec 3b: the skill teaches a lead to join a repo only on the owner's words,
+    /// quoted; to attach and then arm the one waiter with no repo once it leads several; the
+    /// rules of a joined repo; leaving; and to arm a waiter again once when it fails with a
+    /// board error right after an upgrade. Each command it shows is one tower takes, and a
+    /// lead of one repo keeps its order: arm, then attach.
+    #[test]
+    fn the_lead_skill_teaches_joining_on_the_owners_words_one_waiter_and_leaving() {
+        let skill = include_str!("../claude-plugin/skills/lead/SKILL.md");
+        let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let all = flat(skill);
+        let from = skill.find("\n## Joined repos\n").unwrap();
+        let to = from + skill[from..].find("\n## External trackers\n").unwrap();
+        let joined = flat(&skill[from..to]);
+        let mark = format!("\"({})\"", control_tower::listen::OUTSIDE_PIECE);
+        for taught in [
+            "Join a repo only when the owner names it and the piece in their own words, in \
+             this session or on the forge. Quote those words as they were said:",
+            r#"tower lead join <R2> --milestone <M> --milestone <M> --said "<the owner's words>""#,
+            "Never join on your own judgment, a worker's request or your reading of a ticket",
+            "You do not triage or pick up the rest of its backlog, and you open no Backlog \
+             order thread there.",
+            // The mark as tower prints it, and what the lead does with such a post.
+            mark.as_str(),
+            "Pass it on with one post on that post's thread that mentions `@manager`",
+            "name `<R2>` and quote the grant from its SDLC or standing context",
+            "Your home repo's grant is no grant there",
+            "`gh issue view 12 -R <owner>/<repo>`",
+            r#"`git -C "$C2" status`"#,
+            r#"cd "$C2" && bash "${CLAUDE_SKILL_DIR}/forge-wait" Handle"#,
+            r#"cd "$C2" && bash "${CLAUDE_SKILL_DIR}/forge-wait" --mine '#12' fix/12-sort"#,
+            r#"git -C "$C2" worktree add ../<repo>.worktrees/<#NN-slug> -b <branch> <default branch>"#,
+            "tower lead leave <R2>",
+            // What the board cannot say for the lead (Stage 2): a join's cursor starts at
+            // the newest post, and a piece the owner ends early still has its open tasks.
+            "Posts made on that board before you joined are not among your unread: read the \
+             open threads of the piece's milestones (`tower milestone show <M>`) before any \
+             work there.",
+            "When the owner ends the piece before it is finished, what becomes of each open \
+             task is the owner's to decide: ask once (principle 4), and never mark one Done \
+             to get out.",
+            "It is refused for your home repo, which you never leave.",
+            "`tower lead set <R> --session \"<new name>\"` (or `--name`) changes you on every \
+             repo you lead in one step",
+        ] {
+            assert!(joined.contains(taught), "Joined repos lacks: {taught}");
+        }
+        // Several repos: attach, then the forms with no repo. One repo: as it was.
+        assert!(all.contains(
+            "attach first, then arm. `tower lead attach <R>`, then `tower lead unread` and \
+             `tower lead wait`, both with no repo, the waiter with `run_in_background`."
+        ));
+        let arm = all
+            .find("1. Run `tower lead unread <R>`, then `tower lead wait <R>` with the Bash")
+            .unwrap();
+        let attach = all.find("2. `tower lead attach <R>`. It checks").unwrap();
+        assert!(arm < attach);
+        // The waiter of the old tower, still running across an upgrade (#191's QA).
+        assert!(all.contains(
+            "a waiter that fails with a board error right after a tower upgrade (it was \
+             started by the old tower and cannot read the upgraded board, as in \"no such \
+             column\") is armed again once, and reported only if the new one fails too."
+        ));
+        // Each form it teaches, as tower takes it.
+        let parsed = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
+            Command::Lead(l) => l,
+            _ => panic!("{args:?} is not a lead command"),
+        };
+        let join = [
+            "tower",
+            "lead",
+            "join",
+            "R2",
+            "--milestone",
+            "M4",
+            "--milestone",
+            "M5",
+            "--said",
+            "lead the checkout piece too",
+        ];
+        let LeadCommand::Join {
+            repo,
+            milestones,
+            said,
+        } = parsed(&join)
+        else {
+            panic!("not a join");
+        };
+        let milestones: Vec<String> = milestones.iter().map(|m| m.to_string()).collect();
+        assert_eq!(repo.to_string(), "R2");
+        assert_eq!(milestones, ["M4", "M5"]);
+        assert_eq!(said.as_deref(), Some("lead the checkout piece too"));
+        assert!(matches!(
+            parsed(&["tower", "lead", "wait"]),
+            LeadCommand::Wait { repo: None }
+        ));
+        assert!(matches!(
+            parsed(&["tower", "lead", "unread"]),
+            LeadCommand::Unread { repo: None }
+        ));
+        let LeadCommand::Leave { repo } = parsed(&["tower", "lead", "leave", "R2"]) else {
+            panic!("not a leave");
+        };
+        assert_eq!(repo.to_string(), "R2");
     }
 
     #[test]
