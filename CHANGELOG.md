@@ -17,20 +17,39 @@ tag's date, and a new empty Unreleased goes above it.
     schema 22, and every lead keeps its name, session, colour, read cursor, turns and open
     "Lead not listening" episode. After upgrading, a running lead's waiter (the old
     `tower lead wait`, still running) ends once with a board error, and is armed again.
-  - `tower lead join <R> --milestone <M>... --said "<the owner's words>"` checks a join:
-    refused without the owner's words, from a session no lead attached, for a repo that
-    has any lead, and for a milestone not in that repo. It is not switched on yet: after
-    its checks it is refused with "joining needs the next tower" and writes nothing, until
-    `tower lead wait` covers a joined repo (#192).
-  - `tower lead leave <R>` gives a joined repo up. It is refused for the home repo, and
-    while a piece milestone is not Done, a piece task is assigned, a post on that repo's
-    board is unread or a thread on the piece is open, naming each. The board posts the
-    leave to the owner on that repo's board, and the lead keeps its name.
+  - `tower lead join <R> --milestone <M>... --said "<the owner's words>"` makes a lead the
+    lead of another repo for a piece of work, and posts the owner's words on that repo's
+    board. It is refused without the owner's words, from a session no lead attached, for a
+    repo that has any lead, for a milestone not in that repo, and for words too long for
+    the post that quotes them (#191, #192).
+  - `tower lead leave <R>` gives a joined repo up, from the lead's own session. It is
+    refused for the home repo, and while a piece milestone is not Done, a piece task is
+    assigned, a post on that repo's board is unread or a thread on the piece is open,
+    naming each. The board posts the leave to the owner on that repo's board, and the lead
+    keeps its name.
+- **A lead listens across every repo it leads** (#192, part of #141).
+  - `tower lead wait` and `tower lead unread` with no repo cover every repo the lead leads,
+    run from its attached Claude session. One waiter holds each repo's lock and reads the
+    lead's repos afresh on every look, so a join or a leave needs no re-arm. `tower lead
+    wait R1` and `tower lead unread R1` still work on one repo.
+  - `tower lead unread` and the Stop hook mark a post on a joined repo that is outside the
+    piece: the lead passes it to the owner once and does not work it.
+  - The Stop hook holds a turn for unread posts on any of the lead's repos. The
+    SessionStart re-brief names the home repo, each joined repo with its piece's
+    milestones, and the rules of a joined repo.
+  - The watch judges listening per lead: a lead listens while a waiter holds the lock of
+    every repo it leads. A lead of several repos gets one "Lead not listening" item, on
+    its home board, naming its repos; a join or a leave adds a line to it and raises no
+    other.
+  - Delivery treats one lead on several boards as one recipient: the "a lead hears only its
+    own board" reply never fires for a board the lead leads, and names its home board.
 
 ### Changed
 
-- `tower lead add` refuses a name or session that already leads a repo by naming `tower
-  lead join` (#191).
+- `tower lead add` refuses a session that already leads a repo by naming `tower lead
+  join`, and a name another lead has as that lead's (#191, #192).
+- `tower lead attach` refuses a Claude session another lead has attached: a Claude session
+  is one lead's (#192).
 - `tower lead set` changes the lead on every repo it leads; `tower lead remove` and `tower
   repo remove` of a home repo are refused while the lead still leads repos it joined, and
   `tower milestone set --repo` for a milestone of a piece (#191).

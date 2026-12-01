@@ -9,6 +9,7 @@ use control_tower::board::{
     ThreadId, Ticket, ago, ordered_threads, refuse_owner,
 };
 use control_tower::deliver::check_asker;
+use control_tower::listen::Cover;
 use control_tower::store::{
     MilestoneFields, Moved, Removed, RepoDetails, SCHEMA_VERSION, Store, TaskFields, TaskRemoved,
     board_path,
@@ -258,8 +259,8 @@ enum LeadCommand {
     /// Join another repo for a piece of work, beside the home repo, on the owner's words:
     /// the lead runs it from its own Claude session. The repo must have no lead. It posts
     /// the owner's words on that repo's board and records the piece: the milestones named,
-    /// the only ones of that repo the lead works. Not switched on yet: after its checks it
-    /// is refused until tower lead wait covers a joined repo.
+    /// the only ones of that repo the lead works. The lead's board waiter with no repo
+    /// (tower lead wait) covers the joined repo from its next look, with no re-arm.
     Join {
         /// The repo to join, like R2.
         repo: RepoId,
@@ -270,7 +271,8 @@ enum LeadCommand {
         #[arg(long)]
         said: Option<String>,
     },
-    /// Leave a repo the lead joined, once its piece there is finished: refused while a
+    /// Leave a repo the lead joined, once its piece there is finished, from the lead's own
+    /// Claude session: refused from any other, and while a
     /// piece milestone is not Done, a piece task is assigned, a post on that repo's board is
     /// unread or a thread on the piece is open, naming each, and for the home repo. The
     /// board posts the leave to the owner on that repo's board; the lead keeps its name, and
@@ -297,10 +299,12 @@ enum LeadCommand {
     /// ends a waiter. The lead runs it with Claude Code's Bash run_in_background, so its
     /// end wakes the lead only when there is something to read: then tower lead unread, and
     /// arm it again in the same turn. One listener per repo, the newest: a new one stops the
-    /// one before it, waiter or stream.
+    /// one before it, waiter or stream. One waiter holds the lock of every repo it covers.
     Wait {
-        /// The repo it leads, like R2, or a milestone of it, like M2.
-        repo: RepoOf,
+        /// One repo it leads, like R2, or a milestone of it, like M2, to wait on that board
+        /// alone. With none, every repo the lead leads, read afresh on every look, so a join
+        /// or a leave needs no re-arm: run from the lead's own attached Claude session.
+        repo: Option<RepoOf>,
     },
     /// Print one line per post on the lead's board it has not been told of (thread, task,
     /// author and first words), and count them as told; nothing when there are none.
@@ -308,8 +312,10 @@ enum LeadCommand {
     /// when a board waiter for the repo already runs, one line saying so: do not arm
     /// another.
     Unread {
-        /// The repo it leads, like R2, or a milestone of it, like M2.
-        repo: RepoOf,
+        /// One repo it leads, like R2, or a milestone of it, like M2. With none, every repo
+        /// the lead leads, a post outside its piece on a joined repo marked as such: run
+        /// from the lead's own attached Claude session.
+        repo: Option<RepoOf>,
     },
     /// The lead's Claude Code hooks (run by the control-tower plugin, not by hand): reads
     /// the hook's JSON on stdin. Stop: for the session a lead attached, blocks the end of
@@ -679,6 +685,29 @@ fn listener_repo(path: &Path, of: RepoOf) -> Result<RepoId> {
         control_tower::listen::forget_stream(path, r)?;
     }
     Ok(found?.1)
+}
+
+/// The home repo of the lead asking, for `tower lead <command>` with no repo: the lead whose
+/// attached Claude session is this one (CLAUDE_CODE_SESSION_ID), as a join's is. Refuses a
+/// shell outside Claude Code and a session no lead attached, naming the form with a repo.
+fn asking_lead(store: &mut Store, command: &str) -> Result<RepoId> {
+    let one = format!("to name one repo: tower lead {command} R<n>");
+    let session = std::env::var("CLAUDE_CODE_SESSION_ID")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .with_context(|| {
+            format!(
+                "CLAUDE_CODE_SESSION_ID is not set: tower lead {command} with no repo covers \
+                 every repo the lead leads, and is run from the lead's own attached Claude \
+                 session (its Bash); {one}"
+            )
+        })?;
+    store.lead_of_session(&session)?.with_context(|| {
+        format!(
+            "the Claude session {session} is no lead's: attach it first with tower lead attach \
+             R<n>, then tower lead {command}; {one}"
+        )
+    })
 }
 
 /// What `tower repo remove` says it removed: "removed R5: its lead Old Lead (session
@@ -1254,22 +1283,32 @@ fn run(cli: Cli) -> Result<()> {
             let session = std::env::var("CLAUDE_CODE_SESSION_ID")
                 .ok()
                 .filter(|v| !v.is_empty());
-            let lead = Store::open(&path)?.check_join(
-                session.as_deref(),
-                repo,
-                &milestones,
-                said.as_deref(),
-            )?;
-            // Until a lead's waiter and Stop hook cover a joined repo (#192), a join would
-            // make it the lead of a board it does not hear.
-            bail!(
-                "{} can join {repo}, but joining needs the next tower: this one's tower lead \
-                 wait does not cover a joined repo yet, so nothing was written",
+            let mut store = Store::open(&path)?;
+            let (lead, thread) =
+                store.join_lead(session.as_deref(), repo, &milestones, said.as_deref())?;
+            let home = store.lead_repos(RepoOf::Repo(repo))?.home;
+            // A waiter of every repo takes the new lock at its next look; one for the home
+            // repo alone never does, and the lead arms the one that covers both.
+            let waiter = if control_tower::listen::picked_up(&path, home, repo)? {
+                format!("its board waiter covers {repo} now, with no re-arm")
+            } else {
+                format!(
+                    "no board waiter covers {repo}: arm tower lead wait, with no repo, run \
+                     with Bash run_in_background, which covers every repo {} leads",
+                    lead.name
+                )
+            };
+            println!(
+                "{} joined {repo}, beside its home repo {home}; the owner's words are on the \
+                 board of {repo} in {thread}; {waiter}",
                 lead.name
             );
         }
         Command::Lead(LeadCommand::Leave { repo }) => {
-            let (lead, thread) = Store::open(&path)?.leave_lead(repo)?;
+            let session = std::env::var("CLAUDE_CODE_SESSION_ID")
+                .ok()
+                .filter(|v| !v.is_empty());
+            let (lead, thread) = Store::open(&path)?.leave_lead(session.as_deref(), repo)?;
             control_tower::listen::forget_stream(&path, repo)?;
             println!(
                 "{} left {repo}; the owner is told in {thread}, and {repo} has no lead until \
@@ -1334,13 +1373,23 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{notice}");
             }
         }
-        Command::Lead(LeadCommand::Wait { repo }) => {
-            control_tower::listen::wait(&path, listener_repo(&path, repo)?)?;
+        Command::Lead(LeadCommand::Wait { repo: Some(repo) }) => {
+            let repo = listener_repo(&path, repo)?;
+            control_tower::listen::wait(&path, Cover::Repo(repo))?;
         }
-        Command::Lead(LeadCommand::Unread { repo }) => {
+        Command::Lead(LeadCommand::Wait { repo: None }) => {
+            let home = asking_lead(&mut Store::open(&path)?, "wait")?;
+            control_tower::listen::wait(&path, Cover::Lead(home))?;
+        }
+        Command::Lead(LeadCommand::Unread { repo: Some(repo) }) => {
             let mut store = Store::open(&path)?;
             let repo = store.lead(repo)?.1;
             control_tower::listen::unread(&mut store, &path, repo, &mut std::io::stdout())?;
+        }
+        Command::Lead(LeadCommand::Unread { repo: None }) => {
+            let mut store = Store::open(&path)?;
+            let home = asking_lead(&mut store, "unread")?;
+            control_tower::listen::unread_all(&mut store, &path, home, &mut std::io::stdout())?;
         }
         // Answered by `lead_hook` before the board's path is read.
         Command::Lead(LeadCommand::Hook) => unreachable!("tower lead hook runs before this"),

@@ -14,9 +14,9 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
 use crate::board::{
-    Board, BoardOf, Colour, Criterion, FORGE_HOSTS, ForgeProject, Lead, Mention, Message,
-    Milestone, MilestoneDetails, MilestoneId, OWNER_AUTHOR, OWNER_HANDLE, Repo, RepoId, RepoOf,
-    Resolution, SYSTEM_AUTHOR, Stage, Subtask, Task, TaskDetails, TaskId, Thread, ThreadId,
+    Board, BoardOf, Colour, Criterion, FORGE_HOSTS, ForgeProject, Lead, MAX_MESSAGE_CHARS, Mention,
+    Message, Milestone, MilestoneDetails, MilestoneId, OWNER_AUTHOR, OWNER_HANDLE, Repo, RepoId,
+    RepoOf, Resolution, SYSTEM_AUTHOR, Stage, Subtask, Task, TaskDetails, TaskId, Thread, ThreadId,
     ThreadStatus, Tone, check_author, check_lead, check_line, check_link, check_message,
     check_session, check_text, mentioned, no_lead_hint, tone_of,
 };
@@ -1018,7 +1018,8 @@ pub struct Moved {
     pub lead: Option<Lead>,
 }
 
-/// What `Store::remove_repo` removed with a repo: its lead, if it had one, its threads, and
+/// What `Store::remove_repo` removed with a repo: its lead, if it was that lead's home repo
+/// (the lead of a joined repo stays, and is not reported), its threads, and
 /// their messages, of which `inbox` were items the owner's inbox listed (need you and
 /// unread awareness; read ones are not listed).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1339,24 +1340,34 @@ fn repo_of(conn: &Connection, of: RepoOf) -> rusqlite::Result<Result<RepoId>> {
 
 /// Every board with its lead, in repo order: one for each repo a lead leads.
 fn lead_boards(conn: &Connection) -> rusqlite::Result<Vec<LeadBoard>> {
-    conn.prepare("SELECT repo_id, name, session, colour FROM lead_board ORDER BY repo_id")?
-        .query_map([], |r| {
-            Ok(LeadBoard {
-                repo: RepoId(r.get(0)?),
-                lead: lead_from_row(r)?,
-            })
-        })?
-        .collect()
+    conn.prepare(
+        "SELECT repo_id, home_repo, name, session, colour FROM lead_board ORDER BY repo_id",
+    )?
+    .query_map([], |r| {
+        Ok(LeadBoard {
+            repo: RepoId(r.get(0)?),
+            home: RepoId(r.get(1)?),
+            lead: lead_from_row(r)?,
+        })
+    })?
+    .collect()
 }
 
 /// The posts on `repo`'s board its lead has not been told of: after its cursor there
 /// (`lead_repo.told_upto`), not written by the lead (its name or session, ignoring ASCII case), not
 /// a progress post, which is its task's doing line and asks nothing of the lead (#187),
 /// and not the watch's own posts in a "Lead not listening" thread, which are about the lead
-/// for the owner, in id order. None for a repo with no lead.
+/// for the owner, in id order. None for a repo with no lead. Each says whether it is
+/// outside the lead's piece (`Post::outside`): on a repo the lead joined, in a thread that
+/// is not about a milestone of the piece or a task under one (a thread about the whole
+/// repo, another milestone, a standalone task). Nothing on the home repo is, as it is led
+/// whole.
 fn unread(conn: &Connection, repo: RepoId) -> rusqlite::Result<Vec<Post>> {
     conn.prepare(
-        "SELECT m.id, m.thread_id, b.repo_id, t.task_id, m.author, m.text, m.posted_at \
+        "SELECT m.id, m.thread_id, b.repo_id, t.task_id, m.author, m.text, m.posted_at, \
+         l.repo_id != l.home_repo AND NOT EXISTS (SELECT 1 FROM lead_piece p \
+             WHERE p.repo_id = l.repo_id AND p.milestone_id = coalesce(t.milestone_id, \
+                 (SELECT k.milestone_id FROM task k WHERE k.id = t.task_id))) \
          FROM lead_board l JOIN thread_board b ON b.repo_id = l.repo_id \
          JOIN thread t ON t.id = b.id JOIN message m ON m.thread_id = t.id \
          WHERE l.repo_id = ?1 AND m.id > l.told_upto AND NOT m.progress \
@@ -1372,6 +1383,7 @@ fn unread(conn: &Connection, repo: RepoId) -> rusqlite::Result<Vec<Post>> {
             author: r.get(4)?,
             text: r.get(5)?,
             posted_at: r.get(6)?,
+            outside: r.get(7)?,
         })
     })?
     .collect()
@@ -1403,6 +1415,15 @@ pub struct LeadRepos {
     pub joined: Vec<Joined>,
 }
 
+impl LeadRepos {
+    /// Every repo the lead leads: its home repo, then the repos it joined, in id order.
+    pub fn repos(&self) -> Vec<RepoId> {
+        (std::iter::once(self.home))
+            .chain(self.joined.iter().map(|j| j.repo))
+            .collect()
+    }
+}
+
 /// The milestones of the piece `repo` was joined for, in id order: none for a repo nobody
 /// joined.
 fn piece_of(conn: &Connection, repo: RepoId) -> rusqlite::Result<Vec<MilestoneId>> {
@@ -1412,7 +1433,7 @@ fn piece_of(conn: &Connection, repo: RepoId) -> rusqlite::Result<Vec<MilestoneId
 }
 
 /// `ids` as a list in words: "M4", "M4 and M5", "M4, M5 and M6".
-fn listed<T: std::fmt::Display>(ids: &[T]) -> String {
+pub(crate) fn listed<T: std::fmt::Display>(ids: &[T]) -> String {
     let ids: Vec<String> = ids.iter().map(T::to_string).collect();
     match ids.split_last() {
         None => String::new(),
@@ -1421,20 +1442,23 @@ fn listed<T: std::fmt::Display>(ids: &[T]) -> String {
     }
 }
 
-/// A join that passed its checks: the lead joining, the piece without repeats and the
-/// owner's words as they are posted.
+/// A join that passed its checks: the lead joining, its home repo, the piece without
+/// repeats and the post that quotes the owner's words, checked as a message.
 struct Join {
     lead_id: i64,
+    home: RepoId,
     lead: Lead,
     piece: Vec<MilestoneId>,
-    said: String,
+    text: String,
 }
 
 /// The checks of `tower lead join` (spec 3b), in `tx`, writing nothing: the lead that
 /// attached the Claude session `session` joins `repo` for the piece `milestones`, on the
 /// owner's words `said`. Refuses, in this order: no words; no session, or one no lead
 /// attached; a repo not on the board; a repo that has any lead, the caller included; no
-/// milestone; a milestone not on the board or not in `repo`.
+/// milestone; a milestone not on the board or not in `repo`; words too long for the post
+/// that quotes them, which is built and checked here, so the checks are the whole refusal
+/// and a join that passes them is never refused at its post.
 fn check_join(
     tx: &Connection,
     session: Option<&str>,
@@ -1515,12 +1539,75 @@ fn check_join(
         }
     }
     piece.sort_by_key(|m| m.0);
+    // Quoted line by line, so a name in the owner's words is no mention (spec 3a).
+    let quote: Vec<String> = said.lines().map(|l| format!("> {l}")).collect();
+    let text = format!(
+        "{} joined {repo} for {}, on the owner's words:\n{}",
+        lead.name,
+        listed(&piece),
+        quote.join("\n")
+    );
+    let (words, post) = (said.chars().count(), text.chars().count());
+    if post > MAX_MESSAGE_CHARS {
+        bail!(
+            "the owner's words are {words} characters long, and the post that quotes them on \
+             the board of {repo} has room for {}: quote the part that asks for the join",
+            MAX_MESSAGE_CHARS.saturating_sub(post - words)
+        );
+    }
+    let text = check_message("message", &text)?;
     Ok(Join {
         lead_id,
+        home,
         lead,
         piece,
-        said,
+        text,
     })
+}
+
+/// While the lead with home repo `home` is in an open "lead not listening" episode, says in
+/// its thread, by `system` at `at`, that the lead `did` (joined or left a repo) and which
+/// repos it leads now: the one item the owner has is brought up to date, and no other is
+/// raised (spec 3b). A plain post with no mention, so it is no item of its own. Nothing for
+/// a lead with no episode, or one whose thread someone resolved.
+fn update_deaf(
+    tx: &Connection,
+    home: RepoId,
+    name: &str,
+    did: &str,
+    at: i64,
+    cannot_write: &str,
+) -> Result<()> {
+    let open: Option<i64> = tx
+        .query_row(
+            "SELECT l.deaf_thread FROM lead l JOIN thread t ON t.id = l.deaf_thread \
+             WHERE l.home_repo = ?1 AND t.resolved_at IS NULL",
+            params![home.0],
+            |r| r.get(0),
+        )
+        .optional()
+        .context(cannot_write.to_string())?;
+    let Some(thread) = open else {
+        return Ok(());
+    };
+    let mut repos = vec![home];
+    if let Some((_, joined)) = repos_led(tx, home).context(cannot_write.to_string())? {
+        repos.extend(joined);
+    }
+    let text = format!(
+        "{name} {did}: it now leads {}, and is still not listening.",
+        listed(&repos)
+    );
+    let text = check_message("message", &text)?;
+    append(
+        tx,
+        ThreadId(thread),
+        SYSTEM_AUTHOR,
+        &text,
+        Kind::Plain,
+        at,
+        cannot_write,
+    )
 }
 
 /// A registered lead: its home repo, itself, the Claude session it attached (`None` while it has
@@ -1530,6 +1617,8 @@ fn check_join(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Registered {
     pub repo: RepoId,
+    /// The repos it joined, in id order: with `repo`, its home, every repo it leads.
+    pub joined: Vec<RepoId>,
     pub lead: Lead,
     pub claude_session: Option<String>,
     pub deaf: Option<ThreadId>,
@@ -1575,8 +1664,10 @@ fn inbox_items(conn: &Connection, threads: &str, of: i64) -> rusqlite::Result<us
 /// Refuses a name or session (each ignoring ASCII case, by the columns' collation) that
 /// already belongs to a lead other than the one with id `except` (to any lead, with
 /// `None`): a name and a session are one lead's. With `join`, the repo the caller wanted
-/// to lead, the refusal names `tower lead join`: a session that leads a repo joins another,
-/// it is never added to it (spec 3b). Refuses too a session that is any task's assignee
+/// to lead, the refusal of a taken session names `tower lead join`: a session that leads a
+/// repo joins another, it is never added to it (spec 3b). The session is judged first, so a
+/// lead asking under its own name and session is told to join; a taken name from another
+/// session is only another lead's name. Refuses too a session that is any task's assignee
 /// (ignoring ASCII case, as `set_task_details` does the other way round), Done or not,
 /// naming the tasks: a lead is never a task's assignee. Outer and inner results as in
 /// `refuse_missing`.
@@ -1595,24 +1686,27 @@ fn refuse_taken(
         )
         .optional()
     };
+    let one = "a name and a session are one lead's";
+    // Only a taken session is a lead asking for another repo: a taken name from a new
+    // session is another lead's name.
     let instead = match join {
         Some(repo) => format!(
             "a lead that leads a repo joins another, on the owner's words: tower lead join \
              {repo} --milestone M<n> --said \"<the owner's words>\""
         ),
-        None => "a name and a session are one lead's".to_string(),
+        None => one.to_string(),
     };
-    if let Some(name) = name
-        && let Some((r, _)) = holder("name", name)?
-    {
-        return Ok(Err(anyhow::anyhow!("{name} already leads {r}; {instead}")));
-    }
     if let Some(session) = session
         && let Some((r, current)) = holder("session", session)?
     {
         return Ok(Err(anyhow::anyhow!(
             "the session {session} is already {current}, the lead of {r}; {instead}"
         )));
+    }
+    if let Some(name) = name
+        && let Some((r, _)) = holder("name", name)?
+    {
+        return Ok(Err(anyhow::anyhow!("{name} already leads {r}; {one}")));
     }
     if let Some(session) = session {
         let tasks: Vec<TaskId> = conn
@@ -2449,7 +2543,8 @@ impl Store {
         }
         tx.commit().context(cannot_write)?;
         Ok(Removed {
-            lead,
+            // Of a joined repo only the join goes: its lead stays, so none is reported.
+            lead: lead.filter(|_| home),
             threads,
             messages,
             inbox,
@@ -3959,7 +4054,8 @@ impl Store {
     /// Records the Claude session id of the lead of `repo`, as `tower lead attach` reads it
     /// from the lead's own Bash, replacing any earlier one (a restarted session has a new
     /// one): the session the lead's Stop hook acts for and the watch checks is listening.
-    /// Refuses a repo that is not on the board or has no lead.
+    /// Refuses a repo that is not on the board or has no lead, and a session another lead
+    /// has attached.
     pub fn attach_lead(&mut self, repo: RepoId, session: &str) -> Result<Lead> {
         let session = check_line("Claude session id", session)?;
         let cannot_write = self.cannot_write();
@@ -3971,6 +4067,25 @@ impl Store {
         let Some(lead) = lead_of_repo(&tx, repo).context(cannot_write.clone())? else {
             bail!("{repo} has no lead yet; add one with tower lead add {repo}");
         };
+        // One Claude session is one lead's: a join, a leave and the hooks know their lead by
+        // it.
+        let other: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT name, home_repo FROM lead WHERE claude_session = ?1 \
+                 AND id != (SELECT lead_id FROM lead_repo WHERE repo_id = ?2)",
+                params![session, repo.0],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .context(cannot_write.clone())?;
+        if let Some((other, home)) = other {
+            bail!(
+                "the Claude session {session} is attached as {other}, the lead of {}, and a \
+                 Claude session is one lead's: {} attaches from its own session",
+                RepoId(home),
+                lead.name
+            );
+        }
         tx.execute(
             // A new session: the watch looks at it afresh.
             "UPDATE lead SET claude_session = ?1, quiet_turns = NULL \
@@ -4074,8 +4189,9 @@ impl Store {
     /// Every registered lead, once each with its home repo, in that repo's order: the leads
     /// the watch checks are listening (attached or not).
     pub fn leads(&mut self) -> Result<Vec<Registered>> {
-        let found = self
-            .conn
+        // One snapshot: each lead with the repos it leads now.
+        let tx = self.conn.transaction()?;
+        let mut found = tx
             .prepare(
                 "SELECT home_repo AS repo_id, name, session, colour, claude_session, \
                  deaf_thread, turns, quiet_turns, turn_error FROM lead ORDER BY home_repo",
@@ -4083,6 +4199,7 @@ impl Store {
             .query_map([], |r| {
                 Ok(Registered {
                     repo: RepoId(r.get("repo_id")?),
+                    joined: Vec::new(),
                     lead: lead_from_row(r)?,
                     claude_session: r.get("claude_session")?,
                     deaf: r.get::<_, Option<i64>>("deaf_thread")?.map(ThreadId),
@@ -4091,7 +4208,12 @@ impl Store {
                     turn_error: r.get("turn_error")?,
                 })
             })?
-            .collect::<rusqlite::Result<_>>()?;
+            .collect::<rusqlite::Result<Vec<Registered>>>()?;
+        for lead in &mut found {
+            if let Some((_, joined)) = repos_led(&tx, lead.repo)? {
+                lead.joined = joined;
+            }
+        }
         Ok(found)
     }
 
@@ -4203,9 +4325,11 @@ impl Store {
         Ok(())
     }
 
-    /// A waiter for `repo` has taken its lock: the turns its lead has ended are the watch's
-    /// baseline (`quiet_turns`), so a turn the Stop hook counted just before the waiter took
-    /// the lock is no turn ended without one.
+    /// The lead of `repo` is covered: a waiter took a lock, and every repo the lead leads has
+    /// its lock held now (the caller's to judge, `listen::covered`: listening is per lead,
+    /// never per repo). The turns the lead has ended are the watch's baseline
+    /// (`quiet_turns`), so a turn the Stop hook counted just before the waiter took the lock
+    /// is no turn ended without one.
     pub fn lead_waiter_armed(&mut self, repo: RepoId) -> Result<()> {
         self.conn
             .execute(
@@ -4368,7 +4492,7 @@ impl Store {
     }
 
     /// The checks of `tower lead join`, writing nothing (`check_join`): the lead that would
-    /// join. What the command runs until listening covers a joined repo (#192).
+    /// join. The checks `join_lead` makes before its first write, on their own.
     pub fn check_join(
         &mut self,
         session: Option<&str>,
@@ -4409,21 +4533,12 @@ impl Store {
             )
             .context(cannot_write.clone())?;
         }
-        // Quoted line by line, so a name in the owner's words is no mention (spec 3a).
-        let quote: Vec<String> = join.said.lines().map(|l| format!("> {l}")).collect();
-        let text = format!(
-            "{} joined {repo} for {}, on the owner's words:\n{}",
-            join.lead.name,
-            listed(&join.piece),
-            quote.join("\n")
-        );
-        let text = check_message("message", &text)?;
         let thread = new_thread(&tx, repo, None, None, LEAD_JOINED, &cannot_write)?;
         append(
             &tx,
             thread,
             SYSTEM_AUTHOR,
-            &text,
+            &join.text,
             Kind::Plain,
             at,
             &cannot_write,
@@ -4434,6 +4549,14 @@ impl Store {
             params![repo.0],
         )
         .context(cannot_write.clone())?;
+        update_deaf(
+            &tx,
+            join.home,
+            &join.lead.name,
+            &format!("joined {repo}"),
+            at,
+            &cannot_write,
+        )?;
         tx.commit().context(cannot_write)?;
         Ok((join.lead, thread))
     }
@@ -4446,8 +4569,11 @@ impl Store {
     /// board or with no lead, the lead's home repo, and a join with anything in the way, in
     /// one refusal naming each: a piece milestone not Done, a piece task with an assignee, a
     /// post on the repo's board the lead has not read (`unread`), an open thread about a
-    /// piece milestone or one of its tasks. Returns the lead and the thread.
-    pub fn leave_lead(&mut self, repo: RepoId) -> Result<(Lead, ThreadId)> {
+    /// piece milestone or one of its tasks. Refuses too, before those, a caller that is not
+    /// the lead: `session` is the Claude session asking, which must be the one the repo's
+    /// lead attached, as a join's is. A "lead not listening" episode open for the lead is
+    /// told of the leave (`update_deaf`). Returns the lead and the thread.
+    pub fn leave_lead(&mut self, session: Option<&str>, repo: RepoId) -> Result<(Lead, ThreadId)> {
         let at = now()?;
         let cannot_write = self.cannot_write();
         let tx = self
@@ -4460,10 +4586,31 @@ impl Store {
         };
         let name = &lead.name;
         let led = repos_led(&tx, repo).context(cannot_write.clone())?;
-        if led.is_some_and(|(home, _)| home == repo) {
+        let home = led.map_or(repo, |(home, _)| home);
+        if home == repo {
             bail!(
                 "{repo} is the home repo of {name}, and a lead never leaves its home repo; a \
                  lead nobody runs any more is taken off with tower lead remove {repo}"
+            );
+        }
+        // Only the lead leaves: Claude Code says who is asking, as for a join.
+        let Some(session) = session else {
+            bail!(
+                "CLAUDE_CODE_SESSION_ID is not set: run tower lead leave from the Claude \
+                 session of {name}, the lead of {repo} (its Bash)"
+            );
+        };
+        let attached: Option<String> = tx
+            .query_row(
+                "SELECT claude_session FROM lead_board WHERE repo_id = ?1",
+                params![repo.0],
+                |r| r.get(0),
+            )
+            .context(cannot_write.clone())?;
+        if attached.as_deref() != Some(session) {
+            bail!(
+                "the Claude session {session} is not the one {name}, the lead of {repo}, \
+                 attached: only {name} leaves {repo}, from its own session"
             );
         }
         let piece = piece_of(&tx, repo).context(cannot_write.clone())?;
@@ -4564,6 +4711,7 @@ impl Store {
         // Its cursor is on the row, and its piece goes with it.
         tx.execute("DELETE FROM lead_repo WHERE repo_id = ?1", params![repo.0])
             .context(cannot_write.clone())?;
+        update_deaf(&tx, home, name, &format!("left {repo}"), at, &cannot_write)?;
         tx.commit().context(cannot_write)?;
         Ok((lead, thread))
     }
@@ -4587,6 +4735,14 @@ impl Store {
             })
             .collect::<rusqlite::Result<_>>()?;
         Ok(LeadRepos { lead, home, joined })
+    }
+
+    /// Every repo the lead of `repo` leads, its home repo first, then the repos it joined in
+    /// id order: `None` for a repo with no lead, or none any more, and an error only when
+    /// the board cannot be read. What a board waiter re-reads on every look.
+    pub fn repos_led(&mut self, repo: RepoId) -> Result<Option<Vec<RepoId>>> {
+        Ok(repos_led(&self.conn, repo)?
+            .map(|(home, joined)| (std::iter::once(home)).chain(joined).collect()))
     }
 
     /// Whether `repo` has a lead: `false` for a repo with none, or none any more, and an
@@ -4635,6 +4791,7 @@ impl Store {
                     author: r.get(4)?,
                     text: r.get(5)?,
                     posted_at: r.get(6)?,
+                    outside: false,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -6675,21 +6832,28 @@ mod tests {
                 m2,
                 "Catalogue-Lead",
                 "other",
-                "Catalogue-Lead already leads R1; a lead that leads a repo joins another, on \
-                 the owner's words: tower lead join R2 --milestone M<n> --said \"<the \
-                 owner's words>\"",
+                // Another lead's name from a new session: no lead asking for a second repo.
+                "Catalogue-Lead already leads R1; a name and a session are one lead's",
             ),
             (
                 m2,
                 "catalogue-LEAD",
                 "other",
-                "catalogue-LEAD already leads R1; a lead that leads a repo joins another, on \
-                 the owner's words: tower lead join R2 --milestone M<n> --said \"<the \
-                 owner's words>\"",
+                // Another lead's name from a new session: no lead asking for a second repo.
+                "catalogue-LEAD already leads R1; a name and a session are one lead's",
             ),
             (
                 m2,
                 "Other-Lead",
+                "cat-lead",
+                "the session cat-lead is already Catalogue-Lead, the lead of R1; a lead that \
+                 leads a repo joins another, on the owner's words: tower lead join R2 \
+                 --milestone M<n> --said \"<the owner's words>\"",
+            ),
+            // The lead itself, under its own name and session: its session is what says so.
+            (
+                m2,
+                "Catalogue-Lead",
                 "cat-lead",
                 "the session cat-lead is already Catalogue-Lead, the lead of R1; a lead that \
                  leads a repo joins another, on the owner's words: tower lead join R2 \
@@ -9960,6 +10124,7 @@ mod tests {
             [
                 Registered {
                     repo: RepoId(1),
+                    joined: Vec::new(),
                     lead: lead("One", "one-lead", Colour::Blue),
                     claude_session: None,
                     deaf: None,
@@ -9969,6 +10134,7 @@ mod tests {
                 },
                 Registered {
                     repo: RepoId(2),
+                    joined: Vec::new(),
                     lead: lead("Two", "two-lead", Colour::Pink),
                     claude_session: Some("sess-2".into()),
                     deaf: Some(ThreadId(4)),
@@ -9978,6 +10144,7 @@ mod tests {
                 },
                 Registered {
                     repo: RepoId(4),
+                    joined: Vec::new(),
                     lead: lead("Four", "four-lead", Colour::Teal),
                     claude_session: Some("sess-4".into()),
                     deaf: Some(ThreadId(5)),
@@ -10229,6 +10396,145 @@ mod tests {
         assert_eq!(store.unread_count(RepoId(1)).unwrap(), 0);
     }
 
+    /// #191 Stage 1: the checks are the whole refusal. The post that quotes the owner's words
+    /// is built and checked by `check_join`, so words that pass as a message but make that
+    /// post too long are refused by the checks, naming the owner's words and the room there
+    /// is, never at the post with a message naming nothing the lead typed; nothing is
+    /// written, and the longest quote that fits is posted whole.
+    #[test]
+    fn a_quote_too_long_for_its_post_is_refused_by_the_joins_checks() {
+        let (_dir, path) = temp_board();
+        let mut store = board_to_join(&path);
+        let home = Some("sess-home");
+        let piece = [MilestoneId(2)];
+        let head = "home-lead joined R2 for M2, on the owner's words:\n> ";
+        let room = MAX_MESSAGE_CHARS - head.chars().count();
+        let long = "x".repeat(MAX_MESSAGE_CHARS);
+        let want = format!(
+            "the owner's words are 4000 characters long, and the post that quotes them on the \
+             board of R2 has room for {room}: quote the part that asks for the join"
+        );
+        let checked = store
+            .check_join(home, RepoId(2), &piece, Some(&long))
+            .unwrap_err();
+        assert_eq!(checked.to_string(), want);
+        let joined = store
+            .join_lead(home, RepoId(2), &piece, Some(&long))
+            .unwrap_err();
+        assert_eq!(joined.to_string(), want);
+        // One character over the room is refused the same way, and nothing was written.
+        let over = "x".repeat(room + 1);
+        let err = store
+            .join_lead(home, RepoId(2), &piece, Some(&over))
+            .unwrap_err();
+        assert!(
+            err.to_string().starts_with(&format!(
+                "the owner's words are {} characters long",
+                room + 1
+            )),
+            "{err}"
+        );
+        assert_eq!(count(&store, "lead_repo"), 2);
+        assert_eq!(count(&store, "lead_piece"), 0);
+        assert_eq!(count(&store, "thread"), 0);
+        // The longest quote that fits is posted whole.
+        let fits = "x".repeat(room);
+        store
+            .check_join(home, RepoId(2), &piece, Some(&fits))
+            .unwrap();
+        store
+            .join_lead(home, RepoId(2), &piece, Some(&fits))
+            .unwrap();
+        let text: String = store
+            .conn
+            .query_row("SELECT text FROM message", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(text, format!("{head}{fits}"));
+        assert_eq!(text.chars().count(), MAX_MESSAGE_CHARS);
+    }
+
+    /// #191 Stage 2: a Claude session is one lead's, since a join, a leave and the hooks
+    /// know their lead by it. A second lead attaching a session another lead attached is
+    /// refused, naming that lead, and nothing changes; a lead attaches its own again, from
+    /// any repo it leads.
+    #[test]
+    fn a_claude_session_another_lead_attached_is_refused() {
+        let (_dir, path) = temp_board();
+        let mut store = board_to_join(&path);
+        let err = store.attach_lead(RepoId(3), "sess-home").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "the Claude session sess-home is attached as home-lead, the lead of R1, and a \
+             Claude session is one lead's: other-lead attaches from its own session"
+        );
+        assert_eq!(store.lead_of_session("sess-home").unwrap(), Some(RepoId(1)));
+        let attached: Option<String> = store
+            .conn
+            .query_row(
+                "SELECT claude_session FROM lead WHERE home_repo = 3",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(attached, None);
+        store
+            .join_lead(Some("sess-home"), RepoId(2), &[MilestoneId(2)], Some("go"))
+            .unwrap();
+        for repo in [1, 2] {
+            store.attach_lead(RepoId(repo), "sess-home").unwrap();
+        }
+        store.attach_lead(RepoId(3), "sess-other").unwrap();
+        assert_eq!(count(&store, "lead"), 2);
+    }
+
+    /// Spec 3b: an unread post on a repo the lead joined says whether it is outside the
+    /// piece: a thread about the whole repo, about a milestone not in the piece or a task
+    /// under one, or a standalone task's. A thread about a piece milestone or a task under
+    /// one is inside, and so is everything on the home repo, which is led whole.
+    #[test]
+    fn an_unread_post_on_a_joined_repo_says_whether_it_is_outside_the_piece() {
+        let (_dir, path) = temp_board();
+        let mut store = board_to_join(&path);
+        store
+            .join_lead(Some("sess-home"), RepoId(2), &[MilestoneId(2)], Some("go"))
+            .unwrap();
+        let inside = store.add_task(MilestoneId(2), "basket").unwrap();
+        let other = store.add_task(MilestoneId(3), "payment").unwrap();
+        let loose = store.add_standalone_task("tidy", Some(RepoId(2))).unwrap();
+        let m = |n| BoardOf::Milestone(MilestoneId(n));
+        // (board, task, whether a post in its thread is outside the piece)
+        let threads = [
+            (m(2), Some(inside), false),
+            (m(2), None, false),
+            (m(3), Some(other), true),
+            (m(3), None, true),
+            (m(2), Some(loose), true),
+            (m(1), None, false),
+        ];
+        let mut want: Vec<(i64, bool)> = Vec::new();
+        for (i, (board, task, outside)) in threads.iter().enumerate() {
+            let (thread, _) = store
+                .open_thread(board, "dev-1-basket", *task, "About", "see this")
+                .unwrap();
+            assert_eq!(thread, ThreadId(i as i64 + 2));
+            want.push((thread.0, *outside));
+        }
+        // A repo-wide thread on the joined board, by a worker there.
+        store
+            .post(ThreadId(1), "dev-1-basket", "who triages the rest?")
+            .unwrap();
+        want.push((1, true));
+        let mut got: Vec<(i64, bool)> = Vec::new();
+        for repo in [1, 2] {
+            let posts = unread(&store.conn, RepoId(repo)).unwrap();
+            assert!(posts.iter().all(|p| p.repo == RepoId(repo)), "{posts:?}");
+            got.extend(posts.iter().map(|p| (p.thread.0, p.outside)));
+        }
+        got.sort();
+        want.sort();
+        assert_eq!(got, want);
+    }
+
     /// Every refusal of a leave, each naming what is in the way, and a clean leave: the
     /// owner is told on that repo's board, the join goes with its cursor and piece, and the
     /// lead keeps its name and its home repo.
@@ -10236,8 +10542,11 @@ mod tests {
     fn a_leave_is_refused_while_anything_of_the_piece_is_open_and_then_tells_the_owner() {
         let (_dir, path) = temp_board();
         let mut store = board_to_join(&path);
-        let refused =
-            |store: &mut Store, repo: i64| store.leave_lead(RepoId(repo)).unwrap_err().to_string();
+        let leave_as = |store: &mut Store, session: Option<&str>, repo: i64| {
+            let err = store.leave_lead(session, RepoId(repo)).unwrap_err();
+            err.to_string()
+        };
+        let refused = |store: &mut Store, repo: i64| leave_as(store, Some("sess-home"), repo);
         assert_eq!(refused(&mut store, 9), "there is no repo R9 on the board");
         assert_eq!(
             refused(&mut store, 2),
@@ -10252,6 +10561,18 @@ mod tests {
             .unwrap();
         // Its home repo stays its home repo with a join beside it.
         assert_eq!(refused(&mut store, 1), home);
+        // Only the lead leaves, from its own session: a shell outside Claude Code and
+        // another session are refused before anything of the piece is looked at.
+        assert_eq!(
+            leave_as(&mut store, None, 2),
+            "CLAUDE_CODE_SESSION_ID is not set: run tower lead leave from the Claude session \
+             of home-lead, the lead of R2 (its Bash)"
+        );
+        assert_eq!(
+            leave_as(&mut store, Some("sess-x"), 2),
+            "the Claude session sess-x is not the one home-lead, the lead of R2, attached: \
+             only home-lead leaves R2, from its own session"
+        );
         let t1 = store.add_task(MilestoneId(2), "basket").unwrap();
         let t2 = store.add_task(MilestoneId(3), "payment").unwrap();
         let assignee = TaskFields {
@@ -10327,7 +10648,7 @@ mod tests {
         store.resolve_thread(thread, "home-lead", "done").unwrap();
 
         // The "Lead joined" thread, about the whole repo, is not the piece's: the leave goes.
-        let (lead, told) = store.leave_lead(RepoId(2)).unwrap();
+        let (lead, told) = store.leave_lead(Some("sess-home"), RepoId(2)).unwrap();
         assert_eq!((lead.name.as_str(), told), ("home-lead", ThreadId(4)));
         let (title, author, text): (String, String, String) = store
             .conn
@@ -10470,7 +10791,7 @@ mod tests {
         let t = store.add_task(MilestoneId(2), "basket").unwrap();
         store.set_task_stage(t, Stage::Done).unwrap();
         store.mark_milestone_done(MilestoneId(2)).unwrap();
-        store.leave_lead(RepoId(2)).unwrap();
+        store.leave_lead(Some("sess-home"), RepoId(2)).unwrap();
         store.set_milestone(MilestoneId(2), to(3)).unwrap();
         let (lead, _) = store.remove_lead(RepoId(1), "gone").unwrap();
         assert_eq!(lead.name, "home-lead");
@@ -10496,7 +10817,8 @@ mod tests {
         store.exec_sql("DELETE FROM milestone WHERE repo_id = 2");
         assert_eq!(count(&store, "lead_piece"), 0);
         let removed = store.remove_repo(RepoId(2)).unwrap();
-        assert_eq!(removed.lead.unwrap().name, "home-lead");
+        // Its lead stays, so none is reported as removed with it.
+        assert_eq!(removed.lead, None);
         assert_eq!((removed.threads, removed.messages), (1, 1));
         assert_eq!(count(&store, "lead"), 2);
         assert_eq!(count(&store, "lead_repo"), 2);

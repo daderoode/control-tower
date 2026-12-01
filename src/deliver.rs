@@ -29,7 +29,10 @@
 //! (its name or session, ignoring case) is sent to no one: it is a send to that lead
 //! (`Recipient::Lead`) the round judges, never the terminal's, and tells its author on the
 //! post's thread which board to post on (`OTHER_LEAD`), with no item for the owner (#145).
-//! The post's own lead stays silent, as above, even when its session leads another board.
+//! The post's own lead stays silent, as above, even when its session leads another board:
+//! one lead on several boards is one recipient (spec 3b), so that reply never fires for a
+//! post on any board the lead leads, and a post on someone else's board that names it is one
+//! send to it, by its home board, whichever of its boards comes first.
 //!
 //! A name no agent in the terminal has and no worker on the board ever had (no task's assignee, no
 //! post's author: `Pending::known`) is someone the post only seemed to name, like `@name` or
@@ -144,12 +147,18 @@ pub struct Post {
     pub text: String,
     /// When it was posted, in seconds since the epoch.
     pub posted_at: i64,
+    /// Read as a lead's unread post (`Store::tell_lead`): whether it is outside the lead's
+    /// piece, on a repo the lead joined (spec 3b). Never set on a post to deliver.
+    pub outside: bool,
 }
 
-/// A lead's board: its repo and its lead.
+/// A lead's board: its repo and its lead, with the lead's home repo. A lead of several
+/// repos has one for each, all with the same home.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeadBoard {
     pub repo: RepoId,
+    /// The lead's home repo: `repo` itself, or the repo it started on when it joined `repo`.
+    pub home: RepoId,
     pub lead: Lead,
 }
 
@@ -289,7 +298,10 @@ pub fn plan(pending: &Pending) -> Vec<Batch> {
                 || board.is_lead(name);
             // Names are compared ignoring case: `@Senior` is senior. Another board's lead
             // hears only its own board, so its mention is told to the author (#145).
-            let to = match pending.leads.iter().find(|l| l.is_lead(name)) {
+            // One lead on several boards is one recipient, by its home board, where a thread
+            // opened by its session name goes (spec 3b).
+            let lead = (pending.leads.iter()).find(|l| l.is_lead(name) && l.repo == l.home);
+            let to = match lead {
                 Some(_) if skip || reply => continue,
                 Some(other) => Recipient::Lead(other.clone()),
                 None if skip => continue,
@@ -927,7 +939,7 @@ impl Deliver {
                         let own = pending.posts[i].repo;
                         let lead = (pending.leads.iter())
                             .filter(|l| l.cut_short(&who))
-                            .min_by_key(|l| l.repo != own);
+                            .min_by_key(|l| (l.repo != own, l.repo != l.home));
                         let tell = told(&mut tells, i);
                         match lead {
                             Some(l) if l.repo == own => tell.cut.push((who.clone(), l.clone())),
@@ -1107,6 +1119,7 @@ mod tests {
     fn lead(repo: i64, name: &str, session: &str) -> LeadBoard {
         LeadBoard {
             repo: RepoId(repo),
+            home: RepoId(repo),
             lead: Lead {
                 name: name.into(),
                 session: session.into(),
@@ -1124,6 +1137,7 @@ mod tests {
             author: author.into(),
             text: text.into(),
             posted_at: 0,
+            outside: false,
         }
     }
 
@@ -1228,6 +1242,32 @@ mod tests {
         p.leads
             .insert(0, lead(3, "Catalogue elsewhere", "cat-lead"));
         assert_eq!(plan(&p), [other]);
+    }
+
+    /// Spec 3b: one lead on several boards is one recipient. A post on any board it leads
+    /// that names it plans nothing, as it hears that board, so the "hears only its own
+    /// board" reply never fires for it there; a post on someone else's board that names it
+    /// is one send to it, by its home board, though a repo it joined has the lower id.
+    #[test]
+    fn one_lead_on_several_boards_is_one_recipient_by_its_home_board() {
+        // Shop's home is R3, and it joined R2.
+        let shop = |repo: i64| LeadBoard {
+            home: RepoId(3),
+            ..lead(repo, "Shop", "shop-lead")
+        };
+        let on = |id: i64, repo: i64, text: &str| Post {
+            repo: RepoId(repo),
+            ..post(id, None, "dev-2", text)
+        };
+        let mut p = pending(vec![
+            on(1, 2, "@shop-lead see this"),
+            on(2, 3, "@Shop and @shop-lead, see this"),
+            on(3, 1, "@shop-lead and @Shop, see this"),
+        ]);
+        p.leads = vec![lead(1, "Catalogue", "cat-lead"), shop(2), shop(3)];
+        let home = batch(Recipient::Lead(shop(3)), &[2]);
+        assert_eq!(home.to.key(), "lead R3");
+        assert_eq!(plan(&p), std::slice::from_ref(&home));
     }
 
     #[test]

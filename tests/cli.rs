@@ -4854,8 +4854,8 @@ fn lead_remove_takes_off_a_lead_nobody_runs_and_keeps_its_repos_work() {
     std::io::Read::read_to_string(&mut w.0.stdout.take().unwrap(), &mut out).unwrap();
     assert_eq!(
         out,
-        "control-tower: R1 has no lead any more (tower lead remove); this waiter ends, so do \
-         not arm it again.\n"
+        "control-tower: R1 has no lead any more (tower lead remove, or tower lead leave for a \
+         repo it joined); this waiter ends, so do not arm it again.\n"
     );
     assert!(!lock.exists());
 }
@@ -5221,12 +5221,14 @@ fn the_forge_waiter_leaves_out_what_the_lead_marked_as_its_own_on_gitlab() {
     );
 }
 
-/// `tower lead join` runs its checks and is then refused until listening covers a joined
-/// repo, writing nothing; `tower lead leave`, `set` and `remove` act on a lead with a joined
-/// repo (joined here through the store, as the next tower's join will).
+/// `tower lead join` is switched on (#192): after its checks, each refusing with nothing
+/// written, it makes the lead the joined repo's lead and posts the owner's words on that
+/// repo's board. `tower lead leave`, `set` and `remove` act on a lead with a joined repo, and
+/// only the lead's own session leaves.
 #[test]
-fn lead_join_is_checked_and_not_switched_on_and_leave_set_and_remove_know_a_joined_repo() {
+fn lead_join_posts_the_owners_words_and_leave_set_and_remove_know_a_joined_repo() {
     use control_tower::board::{MilestoneId, RepoId, RepoOf, Stage};
+    use control_tower::store::Joined;
     let (_dir, db) = attached_lead_board();
     ok(&db, &["milestone", "add", "Checkout", "--goal", "g"]);
     assert_eq!(in_repo(&db, "M2"), "R2");
@@ -5275,11 +5277,7 @@ fn lead_join_is_checked_and_not_switched_on_and_leave_set_and_remove_know_a_join
         ),
         "M1 is in R1, not R2",
     );
-    // Every check passed: still refused, and nothing is written.
-    assert_refused(
-        &run(me, &join),
-        "Catalogue can join R2, but joining needs the next tower",
-    );
+    // No refusal wrote anything.
     let r1 = RepoOf::Repo(RepoId(1));
     let mut store = Store::open(&db).unwrap();
     assert!(!store.has_lead(RepoId(2)).unwrap());
@@ -5293,9 +5291,42 @@ fn lead_join_is_checked_and_not_switched_on_and_leave_set_and_remove_know_a_join
         "R2 has no lead, so nobody can leave it",
     );
 
-    store
-        .join_lead(me, RepoId(2), &[MilestoneId(2)], Some("go ahead"))
-        .unwrap();
+    // Every check passed: the lead leads R2 too, and the owner's words are on its board.
+    // Before #192 this was refused with "joining needs the next tower".
+    let out = run(me, &join);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "Catalogue joined R2, beside its home repo R1; the owner's words are on the board of \
+         R2 in T2; no board waiter covers R2: arm tower lead wait, with no repo, run with \
+         Bash run_in_background, which covers every repo Catalogue leads\n"
+    );
+    let joined = Joined {
+        repo: RepoId(2),
+        piece: vec![MilestoneId(2)],
+    };
+    assert_eq!(
+        store.lead_repos(r1).unwrap().joined,
+        std::slice::from_ref(&joined)
+    );
+    let words = ok(&db, &["thread", "show", "T2"]);
+    assert!(
+        words.contains("Catalogue joined R2 for M2, on the owner's words:")
+            && words.contains("> go ahead"),
+        "{words}"
+    );
+    assert_refused(&run(me, &join), "Catalogue joined R2 already");
+    // Only the lead leaves, from its own session.
+    assert_refused(
+        &run(None, &["lead", "leave", "R2"]),
+        "CLAUDE_CODE_SESSION_ID is not set: run tower lead leave from the Claude session of \
+         Catalogue, the lead of R2",
+    );
+    assert_refused(
+        &run(Some("sess-9"), &["lead", "leave", "R2"]),
+        "the Claude session sess-9 is not the one Catalogue, the lead of R2, attached",
+    );
+    assert!(store.has_lead(RepoId(2)).unwrap());
     let out = run(me, &["lead", "set", "R2", "--colour", "teal"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(
@@ -5322,4 +5353,247 @@ fn lead_join_is_checked_and_not_switched_on_and_leave_set_and_remove_know_a_join
     );
     assert!(!store.has_lead(RepoId(2)).unwrap());
     assert_eq!(store.lead(r1).unwrap().0.name, "Catalogue");
+}
+
+/// A child process, killed and waited for when dropped, so a failing test leaves none.
+struct Reap(std::process::Child);
+
+impl Drop for Reap {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// `tower` with `args` on the board at `db`, run from the Claude session `session` (from a
+/// shell outside Claude Code with `None`), its output piped.
+fn tower_as(db: &Path, session: Option<&str>, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tower"));
+    command
+        .args(args)
+        .env("TOWER_DB", db)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    match session {
+        Some(s) => command.env("CLAUDE_CODE_SESSION_ID", s),
+        None => command.env_remove("CLAUDE_CODE_SESSION_ID"),
+    };
+    command
+}
+
+/// Waits up to 10 seconds for `done`, failing with `what` when it never is.
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done() {
+        assert!(std::time::Instant::now() < limit, "{what} never happened");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Whether the listener lock of `repo` names the process `child`: that waiter holds it.
+fn holds(db: &Path, repo: i64, child: &Reap) -> bool {
+    let lock = control_tower::listen::lock_path(db, control_tower::board::RepoId(repo));
+    std::fs::read_to_string(lock).is_ok_and(|p| p.trim() == child.0.id().to_string())
+}
+
+/// Everything a waiter that ended printed.
+fn said(mut waiter: Reap) -> String {
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut waiter.0.stdout.take().unwrap(), &mut out).unwrap();
+    out
+}
+
+/// `attached_lead_board` with a second repo, R2, holding M2 and no lead: one Catalogue
+/// (Claude session sess-1) can join.
+fn board_with_a_repo_to_join() -> (tempfile::TempDir, std::path::PathBuf) {
+    let (dir, db) = attached_lead_board();
+    ok(&db, &["milestone", "add", "Checkout", "--goal", "g"]);
+    assert_eq!(in_repo(&db, "M2"), "R2");
+    (dir, db)
+}
+
+const JOIN_R2: [&str; 7] = [
+    "lead",
+    "join",
+    "R2",
+    "--milestone",
+    "M2",
+    "--said",
+    "go ahead",
+];
+
+/// Spec 3b: `tower lead wait` with no repo covers every repo the session leads and reads
+/// that set afresh on every look. A waiter armed before a join takes the joined repo's lock
+/// with no re-arm, the join waits for it and says so, and a post on the joined repo wakes
+/// it; `tower lead unread` with no repo then reads it. After a leave the waiter lets go of
+/// that repo's lock and its file goes, while it waits on. Before #192 there was no waiter
+/// for a joined repo at all: `tower lead wait` needed a repo and held that one lock.
+#[test]
+fn a_waiter_of_every_repo_picks_up_a_join_wakes_on_the_joined_repo_and_lets_go_on_a_leave() {
+    use control_tower::board::{MilestoneId, RepoId, Stage, ThreadId};
+    let (_dir, db) = board_with_a_repo_to_join();
+    let me = Some("sess-1");
+    // With no repo it is the asking session's lead: refused from a shell, and from a
+    // session no lead attached.
+    let out = tower_as(&db, None, &["lead", "wait"]).output().unwrap();
+    assert_refused(
+        &out,
+        "CLAUDE_CODE_SESSION_ID is not set: tower lead wait with no repo covers every repo \
+         the lead leads",
+    );
+    let out = tower_as(&db, Some("sess-9"), &["lead", "unread"])
+        .output()
+        .unwrap();
+    assert_refused(
+        &out,
+        "the Claude session sess-9 is no lead's: attach it first with tower lead attach R<n>",
+    );
+
+    let waiter = Reap(tower_as(&db, me, &["lead", "wait"]).spawn().unwrap());
+    until("the waiter took its home repo's lock", || {
+        holds(&db, 1, &waiter)
+    });
+    let lock2 = control_tower::listen::lock_path(&db, RepoId(2));
+    assert!(
+        !lock2.exists(),
+        "it holds a lock for a repo it does not lead"
+    );
+    // The join returns once the running waiter covers the joined repo.
+    let out = tower_as(&db, me, &JOIN_R2).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "Catalogue joined R2, beside its home repo R1; the owner's words are on the board of \
+         R2 in T2; its board waiter covers R2 now, with no re-arm\n"
+    );
+    // (Its process id lands in the lock file just after the lock is taken.)
+    until("the waiter wrote its id in R2's lock", || {
+        holds(&db, 2, &waiter)
+    });
+    // The lead listens on every repo it leads: the watch raises nothing, and a turn that
+    // ends now is not one ended with no waiter.
+    assert!(lead_look(&db, "idle", 10).is_empty());
+    assert_eq!(lead_hook(&db, "Stop", "sess-1"), "");
+    assert_eq!(r1_turns(&db), 0);
+    let mut waiter = waiter;
+    assert!(
+        waiter.0.try_wait().unwrap().is_none(),
+        "it ended with nothing unread"
+    );
+    // A post on the joined repo wakes it.
+    ok(
+        &db,
+        &["thread", "new", "--by", "dev-2", "M2", "Basket", "plan: go"],
+    );
+    assert!(ended(&mut waiter.0, "the waiter").success());
+    assert_eq!(
+        said(waiter),
+        "control-tower: 1 unread post on the board of R2: read it with tower lead unread, then \
+         arm this waiter again.\n"
+    );
+    let out = tower_as(&db, me, &["lead", "unread"]).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "[T3] dev-2: plan: go\n");
+
+    // Armed again, it holds both; the piece done, the lead leaves, and the waiter lets go
+    // of R2's lock, whose file goes, and waits on for its home repo.
+    let waiter = Reap(tower_as(&db, me, &["lead", "wait"]).spawn().unwrap());
+    until("the waiter took both locks", || {
+        holds(&db, 1, &waiter) && holds(&db, 2, &waiter)
+    });
+    let mut store = Store::open(&db).unwrap();
+    let task = store.add_task(MilestoneId(2), "basket").unwrap();
+    store.set_task_stage(task, Stage::Done).unwrap();
+    store.mark_milestone_done(MilestoneId(2)).unwrap();
+    store
+        .resolve_thread(ThreadId(3), "cat-lead", "done")
+        .unwrap();
+    let out = tower_as(&db, me, &["lead", "leave", "R2"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    until("the waiter let go of R2's lock", || !lock2.exists());
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let mut waiter = waiter;
+    assert!(
+        waiter.0.try_wait().unwrap().is_none(),
+        "it ended on the leave"
+    );
+    assert!(holds(&db, 1, &waiter));
+}
+
+/// #191 Stage 2: listening is judged per lead, across every repo it leads. A waiter for one
+/// repo of a lead of two takes that lock but does not arm the lead (the watch's baseline
+/// stays as it was) unless the other repo's lock is held too. Before, a waiter on a joined
+/// repo wrote the baseline for the whole lead.
+#[test]
+fn a_waiter_for_one_repo_of_several_does_not_arm_the_lead_by_itself() {
+    let (_dir, db) = board_with_a_repo_to_join();
+    let out = tower_as(&db, Some("sess-1"), &JOIN_R2).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    // A post on R2, so a waiter for it ends at once, having taken its lock.
+    ok(
+        &db,
+        &["thread", "new", "--by", "dev-2", "M2", "Basket", "plan: go"],
+    );
+    let quiet = || Store::open(&db).unwrap().leads().unwrap()[0].quiet_turns;
+    assert_eq!(quiet(), None);
+    let woke = ok(&db, &["lead", "wait", "R2"]);
+    assert_eq!(
+        woke,
+        "control-tower: 1 unread post on the board of R2: read it with tower lead unread R2, \
+         then arm this waiter again.\n"
+    );
+    assert_eq!(quiet(), None, "a waiter on R2 alone armed the lead");
+    // With its home repo's lock held too, every repo is covered: armed.
+    let _home = r1_waiter_runs(&db);
+    ok(&db, &["lead", "wait", "R2"]);
+    assert_eq!(quiet(), Some(0));
+}
+
+/// Newest wins, across the two forms: a waiter of one repo stops the waiter of every repo
+/// that holds its lock, which lets go of them all, and a waiter of every repo stops a
+/// waiter of one repo.
+// macOS only (SDLC.md): a waiter knows the one it stops by its command line, and
+// `ps -o comm=` gives the executable's path on macOS but only its name on Linux
+// (`listen::listener_argument`). The product ships only for macOS.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_waiter_of_every_repo_and_a_waiter_of_one_stop_each_other_newest_wins() {
+    use control_tower::board::RepoId;
+    let (_dir, db) = board_with_a_repo_to_join();
+    let me = Some("sess-1");
+    let out = tower_as(&db, me, &JOIN_R2).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let every = Reap(tower_as(&db, me, &["lead", "wait"]).spawn().unwrap());
+    until("the waiter of every repo took both locks", || {
+        holds(&db, 1, &every) && holds(&db, 2, &every)
+    });
+    // A waiter for R2 alone takes R2's lock: the other ends, and R1 has no waiter.
+    let one = Reap(
+        tower_as(&db, None, &["lead", "wait", "R2"])
+            .spawn()
+            .unwrap(),
+    );
+    let mut every = every;
+    assert!(ended(&mut every.0, "the waiter of every repo").success());
+    assert_eq!(
+        said(every),
+        "control-tower: this board waiter was stopped (a newer one took over a board it \
+         covers, or it was asked to stop); tower lead unread says whether one runs.\n"
+    );
+    until("the waiter of R2 took its lock", || holds(&db, 2, &one));
+    assert!(!control_tower::listen::listening(&db, RepoId(1)).unwrap());
+    // The lead arms the waiter of every repo again: it stops the one for R2.
+    let every = Reap(tower_as(&db, me, &["lead", "wait"]).spawn().unwrap());
+    let mut one = one;
+    assert!(ended(&mut one.0, "the waiter of R2").success());
+    assert_eq!(
+        said(one),
+        "control-tower: this board waiter for R2 was stopped (a newer one took over, or it \
+         was asked to stop); tower lead unread R2 says whether one runs.\n"
+    );
+    until("the new waiter took both locks", || {
+        holds(&db, 1, &every) && holds(&db, 2, &every)
+    });
 }
