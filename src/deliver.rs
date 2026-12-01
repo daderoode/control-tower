@@ -2630,7 +2630,7 @@ mod tests {
     fn a_mention_cut_short_of_the_boards_own_lead_tells_the_author_how_to_mention_it() {
         let f = Fixture::new();
         f.store()
-            .exec_sql("UPDATE lead SET name = 'Catalogue Lead' WHERE repo_id = 1");
+            .exec_sql("UPDATE lead SET name = 'Catalogue Lead' WHERE home_repo = 1");
         f.post("dev-2", "@Catalogue Lead commit the design");
         let log = f.drain();
         assert!(
@@ -2649,7 +2649,7 @@ mod tests {
         assert!(f.drain().is_empty());
         // Its session cut short too: nothing mentions it until it is renamed.
         f.store()
-            .exec_sql("UPDATE lead SET session = 'Catalogue Desk' WHERE repo_id = 1");
+            .exec_sql("UPDATE lead SET session = 'Catalogue Desk' WHERE home_repo = 1");
         f.post("dev-2", "@Catalogue Desk and again");
         f.drain();
         let replies = f.replies();
@@ -2676,7 +2676,7 @@ mod tests {
     fn a_mention_cut_short_of_another_boards_lead_tells_the_author_where_to_post() {
         let f = with_shop_lead();
         f.store().exec_sql(
-            "UPDATE lead SET name = 'Shop Lead', session = 'Shop Lead' WHERE repo_id = 2",
+            "UPDATE lead SET name = 'Shop Lead', session = 'Shop Lead' WHERE home_repo = 2",
         );
         f.post("dev-2", "@Shop Lead can the API take a cart id?");
         let log = f.drain();

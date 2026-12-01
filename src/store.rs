@@ -24,7 +24,7 @@ use crate::deliver::{LeadBoard, Pending, Post};
 use crate::watch::{Flag, Named, Signal};
 
 /// The schema this build reads and writes, kept in SQLite's `user_version`.
-pub const SCHEMA_VERSION: i32 = 21;
+pub const SCHEMA_VERSION: i32 = 22;
 
 /// `MIGRATIONS[n]` takes the schema from version `n` to `n + 1`.
 const MIGRATIONS: [&str; SCHEMA_VERSION as usize] = [
@@ -412,6 +412,63 @@ const MIGRATIONS: [&str; SCHEMA_VERSION as usize] = [
     ALTER TABLE lead ADD COLUMN turn_error TEXT;
     ALTER TABLE lead ADD COLUMN told_thread INTEGER REFERENCES thread(id) ON DELETE SET NULL;
 ",
+    // One lead per piece of work (spec 3b, #141). A lead is one row per session, and leads
+    // one or more repos: its `home_repo`, the repo it started on, and the repos it joined
+    // for a piece of work. `lead_repo` is one row per repo led, home included: the repo is
+    // its primary key, so a repo can never have two leads, and `told_upto` is that repo's
+    // read cursor (the last message on its board the lead was told of). `lead_piece` holds
+    // a join's milestones, the only ones of that repo the lead works; the home repo is led
+    // whole and has none. A join goes with its cursor and its piece (`Store::leave_lead`),
+    // and a lead with its joins. `lead_board` is the one place a repo is read to its lead:
+    // every lead column beside the repo and its cursor.
+    // RULE: a lead's `home_repo` always has its `lead_repo` row (`insert_lead` writes both,
+    // and no leave or removal takes the home row without the lead).
+    // The migration: every lead keeps its id and everything on its row; the repo it led
+    // becomes its home repo, with its cursor on that repo's `lead_repo` row. The id counter
+    // (`sqlite_sequence`) is carried over too, so the id of a lead taken off the board
+    // before the upgrade is never given to a new one.
+    "
+    CREATE TABLE lead_new (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        name           TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        session        TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        colour         TEXT NOT NULL,
+        claude_session TEXT,
+        turns          INTEGER NOT NULL DEFAULT 0,
+        quiet_turns    INTEGER,
+        turn_error     TEXT,
+        home_repo      INTEGER NOT NULL UNIQUE REFERENCES repo(id),
+        deaf_thread    INTEGER REFERENCES thread(id),
+        told_thread    INTEGER REFERENCES thread(id) ON DELETE SET NULL
+    );
+    INSERT INTO lead_new (id, name, session, colour, claude_session, turns, quiet_turns,
+            turn_error, home_repo, deaf_thread, told_thread)
+        SELECT id, name, session, colour, claude_session, turns, quiet_turns, turn_error,
+            repo_id, deaf_thread, told_thread FROM lead;
+    DELETE FROM sqlite_sequence WHERE name = 'lead_new';
+    INSERT INTO sqlite_sequence (name, seq)
+        SELECT 'lead_new', seq FROM sqlite_sequence WHERE name = 'lead';
+    CREATE TABLE lead_repo (
+        repo_id   INTEGER PRIMARY KEY REFERENCES repo(id),
+        lead_id   INTEGER NOT NULL REFERENCES lead(id) ON DELETE CASCADE,
+        told_upto INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO lead_repo (repo_id, lead_id, told_upto)
+        SELECT repo_id, id, told_upto FROM lead;
+    DROP TABLE lead;
+    ALTER TABLE lead_new RENAME TO lead;
+    CREATE INDEX lead_repo_lead ON lead_repo(lead_id);
+    CREATE TABLE lead_piece (
+        repo_id      INTEGER NOT NULL REFERENCES lead_repo(repo_id) ON DELETE CASCADE,
+        milestone_id INTEGER NOT NULL REFERENCES milestone(id) ON DELETE CASCADE,
+        PRIMARY KEY (repo_id, milestone_id)
+    );
+    CREATE VIEW lead_board AS
+        SELECT lr.repo_id, lr.told_upto, l.id AS lead_id, l.name, l.session, l.colour,
+               l.claude_session, l.turns, l.quiet_turns, l.turn_error, l.home_repo,
+               l.deaf_thread, l.told_thread
+        FROM lead_repo lr JOIN lead l ON l.id = lr.lead_id;
+",
 ];
 
 /// What `Store::add_message` posts: a plain message, a progress post, a hand-off post, or
@@ -665,7 +722,7 @@ fn now() -> Result<i64> {
 }
 
 /// The board `of` names: its repo, and the milestone a new thread there is about (none for
-/// a lead's session, whose thread is about the whole repo). Refuses a repo with no lead,
+/// a lead's session, whose thread is about the whole of its home repo). Refuses a repo with no lead,
 /// which has no board yet. Outer and inner results as in `refuse_missing`.
 fn board_of(conn: &Connection, of: &BoardOf) -> rusqlite::Result<Result<(RepoId, Option<i64>)>> {
     let found = match of {
@@ -675,7 +732,7 @@ fn board_of(conn: &Connection, of: &BoardOf) -> rusqlite::Result<Result<(RepoId,
             }
             let (repo, lead): (Option<i64>, Option<i64>) = conn.query_row(
                 "SELECT m.repo_id, l.repo_id FROM milestone m \
-                 LEFT JOIN lead l ON l.repo_id = m.repo_id WHERE m.id = ?1",
+                 LEFT JOIN lead_repo l ON l.repo_id = m.repo_id WHERE m.id = ?1",
                 params![m.0],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
@@ -688,7 +745,7 @@ fn board_of(conn: &Connection, of: &BoardOf) -> rusqlite::Result<Result<(RepoId,
         }
         BoardOf::Session(session) => conn
             .query_row(
-                "SELECT repo_id FROM lead WHERE session = ?1",
+                "SELECT home_repo FROM lead WHERE session = ?1",
                 params![session],
                 |r| Ok((RepoId(r.get(0)?), None)),
             )
@@ -1110,8 +1167,9 @@ fn lead_from_row(r: &rusqlite::Row) -> rusqlite::Result<Lead> {
     })
 }
 
-/// Registers `name` with `session` as `repo`'s lead in `tx`, in `colour` or the next free
-/// one, after the caller's checks (no lead yet, name and session free).
+/// Registers `name` with `session` as `repo`'s lead in `tx`, `repo` being its home repo, in
+/// `colour` or the next free one, after the caller's checks (no lead yet, name and session
+/// free).
 fn insert_lead(
     tx: &Connection,
     repo: RepoId,
@@ -1133,11 +1191,10 @@ fn insert_lead(
         }
     };
     tx.execute(
-        // A new lead is told of what is posted from now on: it reads the board at start.
-        "INSERT INTO lead (repo_id, name, session, colour, told_upto) \
-         VALUES (?1, ?2, ?3, ?4, (SELECT coalesce(max(id), 0) FROM message))",
+        "INSERT INTO lead (home_repo, name, session, colour) VALUES (?1, ?2, ?3, ?4)",
         params![repo.0, name, session, colour.name()],
     )?;
+    lead_a_repo(tx, tx.last_insert_rowid(), repo)?;
     Ok(Lead {
         name,
         session,
@@ -1145,10 +1202,22 @@ fn insert_lead(
     })
 }
 
+/// Makes the lead with id `lead` the lead of `repo` in `tx`: the repo's `lead_repo` row. It
+/// is told of what is posted from now on: it reads the board at start.
+fn lead_a_repo(tx: &Connection, lead: i64, repo: RepoId) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO lead_repo (repo_id, lead_id, told_upto) \
+         VALUES (?1, ?2, (SELECT coalesce(max(id), 0) FROM message))",
+        params![repo.0, lead],
+    )?;
+    Ok(())
+}
+
 /// The lead of `milestone`: its repo's, if it has a repo with a lead.
 fn lead_of(conn: &Connection, milestone: MilestoneId) -> rusqlite::Result<Option<Lead>> {
     conn.query_row(
-        "SELECT l.name, l.session, l.colour FROM lead l JOIN milestone m ON m.repo_id = l.repo_id \
+        "SELECT l.name, l.session, l.colour FROM lead_board l \
+         JOIN milestone m ON m.repo_id = l.repo_id \
          WHERE m.id = ?1",
         params![milestone.0],
         lead_from_row,
@@ -1156,10 +1225,75 @@ fn lead_of(conn: &Connection, milestone: MilestoneId) -> rusqlite::Result<Option
     .optional()
 }
 
+/// The id of the lead of `repo`, if it has one.
+fn lead_id_of(conn: &Connection, repo: RepoId) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT lead_id FROM lead_repo WHERE repo_id = ?1",
+        params![repo.0],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// The repos the lead of `repo` leads: its home repo, then the repos it joined, in id
+/// order. `None` for a repo with no lead.
+fn repos_led(conn: &Connection, repo: RepoId) -> rusqlite::Result<Option<(RepoId, Vec<RepoId>)>> {
+    let home: Option<i64> = conn
+        .query_row(
+            "SELECT home_repo FROM lead_board WHERE repo_id = ?1",
+            params![repo.0],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(home) = home else {
+        return Ok(None);
+    };
+    let joined = conn
+        .prepare(
+            "SELECT j.repo_id FROM lead_repo j JOIN lead l ON l.id = j.lead_id \
+             WHERE l.home_repo = ?1 AND j.repo_id != ?1 ORDER BY j.repo_id",
+        )?
+        .query_map(params![home], |r| Ok(RepoId(r.get(0)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Some((RepoId(home), joined)))
+}
+
+/// Refuses to take `lead`, the lead of `repo`, off the board while it leads joined repos:
+/// it leaves each first, and `repo` itself when that is one it joined (spec 3b). `again`
+/// is the command to run once it has. Outer and inner results as in `refuse_missing`.
+fn refuse_joined(
+    conn: &Connection,
+    repo: RepoId,
+    lead: &Lead,
+    again: &str,
+) -> rusqlite::Result<Result<()>> {
+    let Some((home, joined)) = repos_led(conn, repo)? else {
+        return Ok(Ok(()));
+    };
+    if joined.is_empty() {
+        return Ok(Ok(()));
+    }
+    let name = &lead.name;
+    if home != repo {
+        return Ok(Err(anyhow::anyhow!(
+            "{name} joined {repo} for a piece of work, and its home repo is {home}: a joined \
+             repo is left, not removed: tower lead leave {repo}"
+        )));
+    }
+    let (named, leave): (Vec<String>, Vec<String>) = (joined.iter())
+        .map(|r| (r.to_string(), format!("tower lead leave {r}")))
+        .unzip();
+    Ok(Err(anyhow::anyhow!(
+        "{name} still leads {}, which it joined: it leaves first, with {}, then {again}",
+        named.join(", "),
+        leave.join(" and ")
+    )))
+}
+
 /// The lead of `repo`, if it has one.
 fn lead_of_repo(conn: &Connection, repo: RepoId) -> rusqlite::Result<Option<Lead>> {
     conn.query_row(
-        "SELECT name, session, colour FROM lead WHERE repo_id = ?1",
+        "SELECT name, session, colour FROM lead_board WHERE repo_id = ?1",
         params![repo.0],
         lead_from_row,
     )
@@ -1203,9 +1337,9 @@ fn repo_of(conn: &Connection, of: RepoOf) -> rusqlite::Result<Result<RepoId>> {
     }
 }
 
-/// Every lead's board, in repo order.
+/// Every board with its lead, in repo order: one for each repo a lead leads.
 fn lead_boards(conn: &Connection) -> rusqlite::Result<Vec<LeadBoard>> {
-    conn.prepare("SELECT repo_id, name, session, colour FROM lead ORDER BY repo_id")?
+    conn.prepare("SELECT repo_id, name, session, colour FROM lead_board ORDER BY repo_id")?
         .query_map([], |r| {
             Ok(LeadBoard {
                 repo: RepoId(r.get(0)?),
@@ -1215,15 +1349,15 @@ fn lead_boards(conn: &Connection) -> rusqlite::Result<Vec<LeadBoard>> {
         .collect()
 }
 
-/// The posts on `repo`'s board its lead has not been told of: after its cursor
-/// (`told_upto`), not written by the lead (its name or session, ignoring ASCII case), not
+/// The posts on `repo`'s board its lead has not been told of: after its cursor there
+/// (`lead_repo.told_upto`), not written by the lead (its name or session, ignoring ASCII case), not
 /// a progress post, which is its task's doing line and asks nothing of the lead (#187),
 /// and not the watch's own posts in a "Lead not listening" thread, which are about the lead
 /// for the owner, in id order. None for a repo with no lead.
 fn unread(conn: &Connection, repo: RepoId) -> rusqlite::Result<Vec<Post>> {
     conn.prepare(
         "SELECT m.id, m.thread_id, b.repo_id, t.task_id, m.author, m.text, m.posted_at \
-         FROM lead l JOIN thread_board b ON b.repo_id = l.repo_id \
+         FROM lead_board l JOIN thread_board b ON b.repo_id = l.repo_id \
          JOIN thread t ON t.id = b.id JOIN message m ON m.thread_id = t.id \
          WHERE l.repo_id = ?1 AND m.id > l.told_upto AND NOT m.progress \
          AND lower(m.author) NOT IN (lower(l.name), lower(l.session)) \
@@ -1246,7 +1380,150 @@ fn unread(conn: &Connection, repo: RepoId) -> rusqlite::Result<Vec<Post>> {
 /// The title of the thread the watch opens when a lead is not listening.
 pub const NOT_LISTENING: &str = "Lead not listening";
 
-/// A registered lead: its repo, itself, the Claude session it attached (`None` while it has
+/// The title of the thread a join posts the owner's words in, on the joined repo's board.
+pub const LEAD_JOINED: &str = "Lead joined";
+
+/// The title of the thread a leave is posted to the owner in, on the board of the repo left.
+pub const LEAD_LEFT: &str = "Lead left";
+
+/// A repo a lead joined for a piece of work, with the piece's milestones there, in id order:
+/// the only milestones of that repo the lead works.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Joined {
+    pub repo: RepoId,
+    pub piece: Vec<MilestoneId>,
+}
+
+/// A lead with the repos it leads: its home repo, led whole, and the repos it joined, in id
+/// order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeadRepos {
+    pub lead: Lead,
+    pub home: RepoId,
+    pub joined: Vec<Joined>,
+}
+
+/// The milestones of the piece `repo` was joined for, in id order: none for a repo nobody
+/// joined.
+fn piece_of(conn: &Connection, repo: RepoId) -> rusqlite::Result<Vec<MilestoneId>> {
+    conn.prepare("SELECT milestone_id FROM lead_piece WHERE repo_id = ?1 ORDER BY milestone_id")?
+        .query_map(params![repo.0], |r| Ok(MilestoneId(r.get(0)?)))?
+        .collect()
+}
+
+/// `ids` as a list in words: "M4", "M4 and M5", "M4, M5 and M6".
+fn listed<T: std::fmt::Display>(ids: &[T]) -> String {
+    let ids: Vec<String> = ids.iter().map(T::to_string).collect();
+    match ids.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// A join that passed its checks: the lead joining, the piece without repeats and the
+/// owner's words as they are posted.
+struct Join {
+    lead_id: i64,
+    lead: Lead,
+    piece: Vec<MilestoneId>,
+    said: String,
+}
+
+/// The checks of `tower lead join` (spec 3b), in `tx`, writing nothing: the lead that
+/// attached the Claude session `session` joins `repo` for the piece `milestones`, on the
+/// owner's words `said`. Refuses, in this order: no words; no session, or one no lead
+/// attached; a repo not on the board; a repo that has any lead, the caller included; no
+/// milestone; a milestone not on the board or not in `repo`.
+fn check_join(
+    tx: &Connection,
+    session: Option<&str>,
+    repo: RepoId,
+    milestones: &[MilestoneId],
+    said: Option<&str>,
+    cannot_write: &str,
+) -> Result<Join> {
+    let Some(said) = said.filter(|s| !s.trim().is_empty()) else {
+        bail!(
+            "a lead joins a repo only on the owner's words: quote them with --said \"<the \
+             owner's words>\""
+        );
+    };
+    let said = check_message("owner's words", said)?;
+    let Some(session) = session else {
+        bail!(
+            "CLAUDE_CODE_SESSION_ID is not set: run tower lead join from the lead's own Claude \
+             session (its Bash)"
+        );
+    };
+    let found = tx
+        .query_row(
+            "SELECT id, home_repo, name, session, colour FROM lead WHERE claude_session = ?1",
+            params![session],
+            |r| Ok((r.get::<_, i64>(0)?, RepoId(r.get(1)?), lead_from_row(r)?)),
+        )
+        .optional()
+        .context(cannot_write.to_string())?;
+    let Some((lead_id, home, lead)) = found else {
+        bail!(
+            "the Claude session {session} is no lead's: a lead joins a repo from its own \
+             session, once it attached it on its home repo (tower lead attach R<n>)"
+        );
+    };
+    refuse_missing_repo(tx, repo).context(cannot_write.to_string())??;
+    if let Some(current) = lead_of_repo(tx, repo).context(cannot_write.to_string())? {
+        let name = &current.name;
+        if home == repo {
+            bail!("{repo} is the home repo of {name}, which leads it whole already");
+        }
+        if lead_id_of(tx, repo).context(cannot_write.to_string())? == Some(lead_id) {
+            bail!("{name} joined {repo} already");
+        }
+        bail!(
+            "{repo} has a lead, {name}, and a repo has one lead. To hand {repo} over, the \
+             owner stops {name} first and takes it off with tower lead remove {repo}; then \
+             tower lead join {repo} again"
+        );
+    }
+    if milestones.is_empty() {
+        bail!(
+            "a join names its piece: the milestones of {repo} the lead works there, each with \
+             --milestone M<n>"
+        );
+    }
+    let mut piece: Vec<MilestoneId> = Vec::new();
+    for m in milestones {
+        if piece.contains(m) {
+            continue;
+        }
+        refuse_missing(tx, *m).context(cannot_write.to_string())??;
+        let of: Option<i64> = tx
+            .query_row(
+                "SELECT repo_id FROM milestone WHERE id = ?1",
+                params![m.0],
+                |r| r.get(0),
+            )
+            .context(cannot_write.to_string())?;
+        match of.map(RepoId) {
+            Some(r) if r == repo => piece.push(*m),
+            Some(r) => {
+                bail!("{m} is in {r}, not {repo}: a join names milestones of the repo it joins")
+            }
+            None => bail!(
+                "{m} is in no repo yet; set its repo first: tower milestone set {m} --repo {repo}"
+            ),
+        }
+    }
+    piece.sort_by_key(|m| m.0);
+    Ok(Join {
+        lead_id,
+        lead,
+        piece,
+        said,
+    })
+}
+
+/// A registered lead: its home repo, itself, the Claude session it attached (`None` while it has
 /// not, or since `tower lead set --session` gave it a new one), the thread of its open
 /// "lead not listening" episode, if any, how many turns its session has ended with no
 /// waiter running, and that count when the watch last saw its waiter or first saw it quiet.
@@ -1296,38 +1573,45 @@ fn inbox_items(conn: &Connection, threads: &str, of: i64) -> rusqlite::Result<us
 }
 
 /// Refuses a name or session (each ignoring ASCII case, by the columns' collation) that
-/// already belongs to the lead of a repo other than `repo` (of any repo, with `None`): a
-/// lead has one repo. Refuses too a session that is any task's assignee (ignoring ASCII
-/// case, as `set_task_details` does the other way round), Done or not, naming the tasks: a
-/// lead is never a task's assignee. Outer and inner results as in
+/// already belongs to a lead other than the one with id `except` (to any lead, with
+/// `None`): a name and a session are one lead's. With `join`, the repo the caller wanted
+/// to lead, the refusal names `tower lead join`: a session that leads a repo joins another,
+/// it is never added to it (spec 3b). Refuses too a session that is any task's assignee
+/// (ignoring ASCII case, as `set_task_details` does the other way round), Done or not,
+/// naming the tasks: a lead is never a task's assignee. Outer and inner results as in
 /// `refuse_missing`.
 fn refuse_taken(
     conn: &Connection,
-    repo: Option<RepoId>,
+    except: Option<i64>,
+    join: Option<RepoId>,
     name: Option<&str>,
     session: Option<&str>,
 ) -> rusqlite::Result<Result<()>> {
     let holder = |column: &str, value: &str| {
         conn.query_row(
-            &format!("SELECT repo_id, name FROM lead WHERE {column} = ?1 AND repo_id IS NOT ?2"),
-            params![value, repo.map(|r| r.0)],
+            &format!("SELECT home_repo, name FROM lead WHERE {column} = ?1 AND id IS NOT ?2"),
+            params![value, except],
             |r| Ok((RepoId(r.get(0)?), r.get::<_, String>(1)?)),
         )
         .optional()
     };
+    let instead = match join {
+        Some(repo) => format!(
+            "a lead that leads a repo joins another, on the owner's words: tower lead join \
+             {repo} --milestone M<n> --said \"<the owner's words>\""
+        ),
+        None => "a name and a session are one lead's".to_string(),
+    };
     if let Some(name) = name
         && let Some((r, _)) = holder("name", name)?
     {
-        return Ok(Err(anyhow::anyhow!(
-            "{name} already leads {r}; a lead has one repo"
-        )));
+        return Ok(Err(anyhow::anyhow!("{name} already leads {r}; {instead}")));
     }
     if let Some(session) = session
         && let Some((r, current)) = holder("session", session)?
     {
         return Ok(Err(anyhow::anyhow!(
-            "the session {session} is already {current}, the lead of {r}; \
-             a lead has one repo"
+            "the session {session} is already {current}, the lead of {r}; {instead}"
         )));
     }
     if let Some(session) = session {
@@ -1379,13 +1663,12 @@ fn insert_milestone_in(
 }
 
 /// The name, used as both name and session, of a lead the dashboard starts for milestone
-/// `m` on `repo` (in no repo yet, with `None`): `name`, or while `refuse_taken` refuses it
+/// `m`: `name`, or while `refuse_taken` refuses it
 /// (another lead has it, or a task's assignee is it), `name` then "-" and `m` in lowercase
 /// (`checkpoint-lead-m4`), refused in turn if that is taken too. Outer and inner results as
 /// in `refuse_missing`.
 fn free_lead_name(
     conn: &Connection,
-    repo: Option<RepoId>,
     name: &str,
     m: MilestoneId,
 ) -> rusqlite::Result<Result<String>> {
@@ -1393,14 +1676,14 @@ fn free_lead_name(
         Ok(name) => name,
         Err(e) => return Ok(Err(e)),
     };
-    if refuse_taken(conn, repo, Some(&name), Some(&name))?.is_ok() {
+    if refuse_taken(conn, None, None, Some(&name), Some(&name))?.is_ok() {
         return Ok(Ok(name));
     }
     let name = match check_session(&format!("{name}-{}", m.to_string().to_ascii_lowercase())) {
         Ok(name) => name,
         Err(e) => return Ok(Err(e)),
     };
-    Ok(refuse_taken(conn, repo, Some(&name), Some(&name))?.map(|()| name))
+    Ok(refuse_taken(conn, None, None, Some(&name), Some(&name))?.map(|()| name))
 }
 
 /// The repo whose board thread `thread` is on, from `thread_board`'s `repo_id` in column
@@ -1750,7 +2033,7 @@ fn leave_told(
 ) -> Result<Option<ThreadId>> {
     let told: Option<i64> = tx
         .query_row(
-            "SELECT told_thread FROM lead WHERE repo_id = ?1",
+            "SELECT told_thread FROM lead_board WHERE repo_id = ?1",
             params![repo.0],
             |r| r.get(0),
         )
@@ -1761,7 +2044,8 @@ fn leave_told(
         return Ok(None);
     };
     tx.execute(
-        "UPDATE lead SET told_thread = NULL WHERE repo_id = ?1",
+        "UPDATE lead SET told_thread = NULL \
+         WHERE id = (SELECT lead_id FROM lead_repo WHERE repo_id = ?1)",
         params![repo.0],
     )
     .context(cannot_write.to_string())?;
@@ -2049,9 +2333,12 @@ impl Store {
     /// Removes `repo` with its lead and every thread on its board, with their messages, in
     /// one transaction, and says what went. Refuses a repo not on the board and one that
     /// still holds a milestone or a standalone task, naming them. With neither, its board is
-    /// its repo-wide threads only (`thread_board`). Nothing else points at what goes: the
-    /// lead's cursor (`told_upto`) and episode (`deaf_thread`) are on its row, a message's
-    /// read mark on the message, and the delivery cursors are message ids, never reused.
+    /// its repo-wide threads only (`thread_board`). Refuses the home repo of a lead that
+    /// still leads joined repos, naming them: the lead would go with it and leave them
+    /// without one (spec 3b). A joined repo goes with its join only, and its lead stays.
+    /// Nothing else points at what goes: the lead's cursor (`lead_repo.told_upto`) and
+    /// episode (`deaf_thread`) are on its rows, a message's read mark on the message, and
+    /// the delivery cursors are message ids, never reused.
     pub fn remove_repo(&mut self, repo: RepoId) -> Result<Removed> {
         let cannot_write = self.cannot_write();
         let tx = self
@@ -2075,6 +2362,18 @@ impl Store {
             );
         }
         let lead = lead_of_repo(&tx, repo)?;
+        let home = match &lead {
+            Some(lead) => {
+                let repos = repos_led(&tx, repo).context(cannot_write.clone())?;
+                let home = repos.is_some_and(|(home, _)| home == repo);
+                if home {
+                    refuse_joined(&tx, repo, lead, &format!("tower repo remove {repo}"))
+                        .context(cannot_write.clone())??;
+                }
+                home
+            }
+            None => false,
+        };
         let count = |sql: &str| -> rusqlite::Result<usize> {
             tx.query_row(sql, params![repo.0], |r| r.get::<_, i64>(0))
                 .map(|n| n as usize)
@@ -2091,7 +2390,7 @@ impl Store {
         )?;
         // Its lead leaves any item it shared with other leads, on another board.
         let at = now()?;
-        if let Some(lead) = &lead {
+        if let Some(lead) = lead.as_ref().filter(|_| home) {
             let evidence = format!(
                 "{}, the lead of {repo}, was taken off with {repo}.",
                 lead.name
@@ -2102,10 +2401,10 @@ impl Store {
         // still not listening is told in its own thread, so it is its own item again.
         let named: Vec<(i64, String, i64)> = tx
             .prepare(
-                "SELECT l.repo_id, l.name, l.deaf_thread FROM lead l \
+                "SELECT l.home_repo, l.name, l.deaf_thread FROM lead l \
                  JOIN thread_board b ON b.id = l.told_thread \
                  JOIN thread t ON t.id = l.deaf_thread \
-                 WHERE b.repo_id = ?1 AND l.repo_id != ?1 AND t.resolved_at IS NULL",
+                 WHERE b.repo_id = ?1 AND l.home_repo != ?1 AND t.resolved_at IS NULL",
             )
             .and_then(|mut q| {
                 q.query_map(params![repo.0], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -2137,7 +2436,9 @@ impl Store {
         )
         .context(cannot_write.clone())?;
         for sql in [
-            "DELETE FROM lead WHERE repo_id = ?1",
+            // A lead goes with its home repo; of a joined repo only the join goes.
+            "DELETE FROM lead WHERE home_repo = ?1",
+            "DELETE FROM lead_repo WHERE repo_id = ?1",
             "DELETE FROM message \
              WHERE thread_id IN (SELECT id FROM thread_board WHERE repo_id = ?1)",
             "DELETE FROM thread WHERE id IN (SELECT id FROM thread_board WHERE repo_id = ?1)",
@@ -2562,7 +2863,8 @@ impl Store {
     /// Registers the lead of the repo `of` names, with the colour given or else the next
     /// free one from the palette, and returns it with the repo. Refuses a name or session a
     /// post cannot mention whole (`check_lead`, #184), a repo that already has a lead, and a
-    /// name or session (both ignoring ASCII case) that already leads another repo.
+    /// name or session (both ignoring ASCII case) that already leads a repo, naming
+    /// `tower lead join`: the repo becomes the new lead's home repo.
     pub fn add_lead(
         &mut self,
         of: RepoOf,
@@ -2584,7 +2886,7 @@ impl Store {
                 current.name
             );
         }
-        refuse_taken(&tx, Some(repo), Some(&name), Some(&session))
+        refuse_taken(&tx, None, Some(repo), Some(&name), Some(&session))
             .context(cannot_write.clone())??;
         let lead = insert_lead(&tx, repo, name, session, colour).context(cannot_write.clone())?;
         tx.commit().context(cannot_write)?;
@@ -2608,7 +2910,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .context(cannot_write.clone())?;
         let m = insert_milestone_in(&tx, title, goal, None, &cannot_write)?;
-        let name = free_lead_name(&tx, None, &name_of(m), m).context(cannot_write.clone())??;
+        let name = free_lead_name(&tx, &name_of(m), m).context(cannot_write.clone())??;
         tx.commit().context(cannot_write)?;
         Ok((m, name))
     }
@@ -2637,8 +2939,7 @@ impl Store {
         if let Some(l) = lead_of_repo(&tx, repo).context(cannot_write.clone())? {
             bail!("{repo} already has its lead, {}", l.name);
         }
-        let name =
-            free_lead_name(&tx, Some(repo), &name_of(m), m).context(cannot_write.clone())??;
+        let name = free_lead_name(&tx, &name_of(m), m).context(cannot_write.clone())??;
         let lead =
             insert_lead(&tx, repo, name.clone(), name, None).context(cannot_write.clone())?;
         tx.commit().context(cannot_write)?;
@@ -2675,7 +2976,7 @@ impl Store {
         if let Some((repo, session)) = lead {
             let n = tx
                 .execute(
-                    "DELETE FROM lead WHERE repo_id = ?1 AND session = ?2 AND claude_session IS NULL",
+                    "DELETE FROM lead WHERE home_repo = ?1 AND session = ?2 AND claude_session IS NULL",
                     params![repo.0, session],
                 )
                 .context(cannot_write.clone())?;
@@ -2688,8 +2989,9 @@ impl Store {
     }
 
     /// Changes the lead of the repo `of` names: whichever of its name, session and colour
-    /// are given, by the same rules as `add_lead`. For example, the lead's Claude session was
-    /// restarted under a new name, or another session takes over the repo: the board is the
+    /// are given, by the same rules as `add_lead`. It changes the lead itself, so every repo
+    /// it leads, home and joined, in one step. For example, the lead's Claude session was
+    /// restarted under a new name, or another session takes over its repos: a board is its
     /// repo's, so its threads stay. Refuses a repo without a lead, and a call that changes
     /// nothing. Returns the lead with the repo.
     pub fn set_lead(
@@ -2710,13 +3012,10 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .context(cannot_write.clone())?;
         let repo = repo_of(&tx, of).context(cannot_write.clone())??;
-        if lead_of_repo(&tx, repo)
-            .context(cannot_write.clone())?
-            .is_none()
-        {
+        let Some(id) = lead_id_of(&tx, repo).context(cannot_write.clone())? else {
             bail!("{repo} has no lead yet; add one with tower lead add {repo}");
-        }
-        refuse_taken(&tx, Some(repo), name.as_deref(), session.as_deref())
+        };
+        refuse_taken(&tx, Some(id), None, name.as_deref(), session.as_deref())
             .context(cannot_write.clone())??;
         tx.execute(
             // A new session is a new Claude session: the old one is forgotten until the new
@@ -2725,8 +3024,8 @@ impl Store {
              colour = COALESCE(?3, colour), \
              claude_session = CASE WHEN ?2 IS NOT NULL AND ?2 != session \
                THEN NULL ELSE claude_session END \
-             WHERE repo_id = ?4",
-            params![name, session, colour.map(Colour::name), repo.0],
+             WHERE id = ?4",
+            params![name, session, colour.map(Colour::name), id],
         )
         .context(cannot_write.clone())?;
         let lead = lead_of_repo(&tx, repo)
@@ -3261,6 +3560,24 @@ impl Store {
         let mut moved = None;
         if let Some(repo) = repo {
             refuse_missing_repo(&tx, repo).context(cannot_write.clone())??;
+            // A piece's milestones are in the repo their lead joined for them (spec 3b).
+            let piece: Option<(i64, String)> = tx
+                .query_row(
+                    "SELECT p.repo_id, l.name FROM lead_piece p \
+                     JOIN lead_board l ON l.repo_id = p.repo_id \
+                     WHERE p.milestone_id = ?1 AND p.repo_id != ?2",
+                    params![milestone.0, repo.0],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .context(cannot_write.clone())?;
+            if let Some((joined, lead)) = piece {
+                let joined = RepoId(joined);
+                bail!(
+                    "{milestone} is in the piece {lead} joined {joined} for, so it stays in \
+                     {joined} until {lead} leaves it: tower lead leave {joined}"
+                );
+            }
             // Its threads, about it or its tasks, follow it through `thread_board`.
             let threads: i64 = tx
                 .query_row(
@@ -3656,7 +3973,8 @@ impl Store {
         };
         tx.execute(
             // A new session: the watch looks at it afresh.
-            "UPDATE lead SET claude_session = ?1, quiet_turns = NULL WHERE repo_id = ?2",
+            "UPDATE lead SET claude_session = ?1, quiet_turns = NULL \
+             WHERE id = (SELECT lead_id FROM lead_repo WHERE repo_id = ?2)",
             params![session, repo.0],
         )
         .context(cannot_write.clone())?;
@@ -3665,13 +3983,13 @@ impl Store {
     }
 
     /// The lead registered under the session name `name` (ignoring ASCII case, by the
-    /// column's collation), with its repo and the Claude session it attached last, if any:
+    /// column's collation), with its home repo and the Claude session it attached last, if any:
     /// how a starting Claude session knows it is a lead's.
     pub fn lead_named(&mut self, name: &str) -> Result<Option<(RepoId, Lead, Option<String>)>> {
         Ok(self
             .conn
             .query_row(
-                "SELECT repo_id, name, session, colour, claude_session FROM lead \
+                "SELECT home_repo AS repo_id, name, session, colour, claude_session FROM lead \
                  WHERE session = ?1",
                 params![name],
                 |r| {
@@ -3685,13 +4003,13 @@ impl Store {
             .optional()?)
     }
 
-    /// The repo whose lead attached the Claude session `session`, if any: how the Stop hook
-    /// knows its session is a lead.
+    /// The home repo of the lead that attached the Claude session `session`, if any: how
+    /// the Stop hook knows its session is a lead.
     pub fn lead_of_session(&mut self, session: &str) -> Result<Option<RepoId>> {
         Ok(self
             .conn
             .query_row(
-                "SELECT repo_id FROM lead WHERE claude_session = ?1",
+                "SELECT home_repo FROM lead WHERE claude_session = ?1",
                 params![session],
                 |r| Ok(RepoId(r.get(0)?)),
             )
@@ -3711,7 +4029,7 @@ impl Store {
     }
 
     /// Tells the lead of `repo` of its unread posts: the posts on its board after its
-    /// cursor (`lead.told_upto`) not written by the lead (its name or session, ignoring
+    /// cursor there (`lead_repo.told_upto`) not written by the lead (its name or session, ignoring
     /// ASCII case) and not progress posts, in id order, read in one snapshot, are passed to `tell`, and only if
     /// `tell` succeeds does the cursor move, to the newest message of that snapshot. No
     /// transaction is held while `tell` runs, so a reader that stops reading never holds up
@@ -3728,7 +4046,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         let from: Option<i64> = tx
             .query_row(
-                "SELECT told_upto FROM lead WHERE repo_id = ?1",
+                "SELECT told_upto FROM lead_repo WHERE repo_id = ?1",
                 params![repo.0],
                 |r| r.get(0),
             )
@@ -3746,21 +4064,21 @@ impl Store {
         tell(&posts)?;
         self.conn
             .execute(
-                "UPDATE lead SET told_upto = ?1 WHERE repo_id = ?2 AND told_upto = ?3",
+                "UPDATE lead_repo SET told_upto = ?1 WHERE repo_id = ?2 AND told_upto = ?3",
                 params![upto, repo.0, from],
             )
             .context(self.cannot_write())?;
         Ok(posts.len())
     }
 
-    /// Every registered lead, in repo order: the leads the watch checks are listening
-    /// (attached or not).
+    /// Every registered lead, once each with its home repo, in that repo's order: the leads
+    /// the watch checks are listening (attached or not).
     pub fn leads(&mut self) -> Result<Vec<Registered>> {
         let found = self
             .conn
             .prepare(
-                "SELECT repo_id, name, session, colour, claude_session, deaf_thread, turns, \
-                 quiet_turns, turn_error FROM lead ORDER BY repo_id",
+                "SELECT home_repo AS repo_id, name, session, colour, claude_session, \
+                 deaf_thread, turns, quiet_turns, turn_error FROM lead ORDER BY home_repo",
             )?
             .query_map([], |r| {
                 Ok(Registered {
@@ -3810,7 +4128,7 @@ impl Store {
         for (i, (repo, _, _)) in leads.iter().enumerate() {
             let open: Option<Option<i64>> = tx
                 .query_row(
-                    "SELECT deaf_thread FROM lead WHERE repo_id = ?1",
+                    "SELECT deaf_thread FROM lead_board WHERE repo_id = ?1",
                     params![repo.0],
                     |r| r.get(0),
                 )
@@ -3838,7 +4156,8 @@ impl Store {
                 &cannot_write,
             )?;
             tx.execute(
-                "UPDATE lead SET deaf_thread = ?1 WHERE repo_id = ?2",
+                "UPDATE lead SET deaf_thread = ?1 \
+                 WHERE id = (SELECT lead_id FROM lead_repo WHERE repo_id = ?2)",
                 params![thread.0, repo.0],
             )
             .context(cannot_write.clone())?;
@@ -3859,7 +4178,8 @@ impl Store {
             )?;
             for told in &mut opened {
                 tx.execute(
-                    "UPDATE lead SET told_thread = ?1 WHERE repo_id = ?2",
+                    "UPDATE lead SET told_thread = ?1 \
+                     WHERE id = (SELECT lead_id FROM lead_repo WHERE repo_id = ?2)",
                     params![thread.0, leads[told.0].0.0],
                 )
                 .context(cannot_write.clone())?;
@@ -3875,7 +4195,8 @@ impl Store {
     pub fn lead_quiet(&mut self, repo: RepoId, turns: i64) -> Result<()> {
         self.conn
             .execute(
-                "UPDATE lead SET quiet_turns = ?1 WHERE repo_id = ?2 AND quiet_turns IS NULL",
+                "UPDATE lead SET quiet_turns = ?1 WHERE quiet_turns IS NULL \
+                 AND id = (SELECT lead_id FROM lead_repo WHERE repo_id = ?2)",
                 params![turns, repo.0],
             )
             .context(self.cannot_write())?;
@@ -3888,7 +4209,8 @@ impl Store {
     pub fn lead_waiter_armed(&mut self, repo: RepoId) -> Result<()> {
         self.conn
             .execute(
-                "UPDATE lead SET quiet_turns = turns WHERE repo_id = ?1",
+                "UPDATE lead SET quiet_turns = turns \
+                 WHERE id = (SELECT lead_id FROM lead_repo WHERE repo_id = ?1)",
                 params![repo.0],
             )
             .context(self.cannot_write())?;
@@ -3921,7 +4243,8 @@ impl Store {
         let n = tx
             .execute(
                 "UPDATE lead SET turns = turns + 1, turn_error = ?3 \
-                 WHERE repo_id = ?1 AND claude_session = ?2",
+                 WHERE id = (SELECT lead_id FROM lead_repo WHERE repo_id = ?1) \
+                 AND claude_session = ?2",
                 params![repo.0, session, error],
             )
             .context(cannot_write.clone())?;
@@ -3950,7 +4273,7 @@ impl Store {
             .context(cannot_write.clone())?;
         let open: Option<(i64, bool)> = tx
             .query_row(
-                "SELECT l.deaf_thread, t.resolved_at IS NULL FROM lead l \
+                "SELECT l.deaf_thread, t.resolved_at IS NULL FROM lead_board l \
                  JOIN thread t ON t.id = l.deaf_thread WHERE l.repo_id = ?1",
                 params![repo.0],
                 |r| Ok((r.get(0)?, r.get(1)?)),
@@ -3970,7 +4293,8 @@ impl Store {
         }
         let shared = leave_told(&tx, repo, &evidence, at, &cannot_write)?;
         tx.execute(
-            "UPDATE lead SET deaf_thread = NULL, quiet_turns = turns WHERE repo_id = ?1",
+            "UPDATE lead SET deaf_thread = NULL, quiet_turns = turns \
+             WHERE id = (SELECT lead_id FROM lead_repo WHERE repo_id = ?1)",
             params![repo.0],
         )
         .context(cannot_write.clone())?;
@@ -3986,9 +4310,11 @@ impl Store {
     /// item it shared with other leads once it was the last open there (`leave_told`). Its
     /// name and
     /// session are kept as a retired lead's, so a mention of it is no worker's. Nothing
-    /// else points at a lead: threads belong to the repo, and its cursor (`told_upto`),
-    /// episode and seq are on its own row. Refuses a repo not on the board or with no lead.
-    /// Returns the lead and its episode's thread, if one was open.
+    /// else points at a lead: threads belong to the repo, and its cursor
+    /// (`lead_repo.told_upto`), episode and turns are on its own rows. Refuses a repo not on
+    /// the board or with no lead, a lead that still leads joined repos, naming them, and a
+    /// repo its lead joined, which it leaves instead (spec 3b). Returns the lead and its
+    /// episode's thread, if one was open.
     pub fn remove_lead(
         &mut self,
         repo: RepoId,
@@ -4005,9 +4331,11 @@ impl Store {
         let Some(lead) = lead_of_repo(&tx, repo).context(cannot_write.clone())? else {
             bail!("{repo} has no lead to remove");
         };
+        refuse_joined(&tx, repo, &lead, &format!("tower lead remove {repo}"))
+            .context(cannot_write.clone())??;
         let open: Option<(i64, bool)> = tx
             .query_row(
-                "SELECT l.deaf_thread, t.resolved_at IS NULL FROM lead l \
+                "SELECT l.deaf_thread, t.resolved_at IS NULL FROM lead_board l \
                  JOIN thread t ON t.id = l.deaf_thread WHERE l.repo_id = ?1",
                 params![repo.0],
                 |r| Ok((r.get(0)?, r.get(1)?)),
@@ -4026,7 +4354,8 @@ impl Store {
             )?;
         }
         leave_told(&tx, repo, &evidence, at, &cannot_write)?;
-        tx.execute("DELETE FROM lead WHERE repo_id = ?1", params![repo.0])
+        // Its home repo's row, the only one left, goes with it.
+        tx.execute("DELETE FROM lead WHERE home_repo = ?1", params![repo.0])
             .context(cannot_write.clone())?;
         // Its names are no worker's from now on: a mention of it tells its author.
         tx.execute(
@@ -4036,6 +4365,228 @@ impl Store {
         .context(cannot_write.clone())?;
         tx.commit().context(cannot_write)?;
         Ok((lead, open.map(|(thread, _)| ThreadId(thread))))
+    }
+
+    /// The checks of `tower lead join`, writing nothing (`check_join`): the lead that would
+    /// join. What the command runs until listening covers a joined repo (#192).
+    pub fn check_join(
+        &mut self,
+        session: Option<&str>,
+        repo: RepoId,
+        milestones: &[MilestoneId],
+        said: Option<&str>,
+    ) -> Result<Lead> {
+        let cannot_write = self.cannot_write();
+        let tx = self.conn.transaction().context(cannot_write.clone())?;
+        Ok(check_join(&tx, session, repo, milestones, said, &cannot_write)?.lead)
+    }
+
+    /// The lead that attached the Claude session `session` joins `repo` for the piece
+    /// `milestones`, on the owner's words `said` (spec 3b), in one transaction, after
+    /// `check_join`'s checks: it becomes the repo's lead beside its home repo, the piece is
+    /// recorded on the join, and `system` posts the owner's words, quoted, in a new thread
+    /// about the whole repo ("Lead joined") on its board. The lead is told of what is posted
+    /// there from now on, that post not included. Returns the lead and the thread.
+    pub fn join_lead(
+        &mut self,
+        session: Option<&str>,
+        repo: RepoId,
+        milestones: &[MilestoneId],
+        said: Option<&str>,
+    ) -> Result<(Lead, ThreadId)> {
+        let at = now()?;
+        let cannot_write = self.cannot_write();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .context(cannot_write.clone())?;
+        let join = check_join(&tx, session, repo, milestones, said, &cannot_write)?;
+        lead_a_repo(&tx, join.lead_id, repo).context(cannot_write.clone())?;
+        for m in &join.piece {
+            tx.execute(
+                "INSERT INTO lead_piece (repo_id, milestone_id) VALUES (?1, ?2)",
+                params![repo.0, m.0],
+            )
+            .context(cannot_write.clone())?;
+        }
+        // Quoted line by line, so a name in the owner's words is no mention (spec 3a).
+        let quote: Vec<String> = join.said.lines().map(|l| format!("> {l}")).collect();
+        let text = format!(
+            "{} joined {repo} for {}, on the owner's words:\n{}",
+            join.lead.name,
+            listed(&join.piece),
+            quote.join("\n")
+        );
+        let text = check_message("message", &text)?;
+        let thread = new_thread(&tx, repo, None, None, LEAD_JOINED, &cannot_write)?;
+        append(
+            &tx,
+            thread,
+            SYSTEM_AUTHOR,
+            &text,
+            Kind::Plain,
+            at,
+            &cannot_write,
+        )?;
+        tx.execute(
+            "UPDATE lead_repo SET told_upto = (SELECT coalesce(max(id), 0) FROM message) \
+             WHERE repo_id = ?1",
+            params![repo.0],
+        )
+        .context(cannot_write.clone())?;
+        tx.commit().context(cannot_write)?;
+        Ok((join.lead, thread))
+    }
+
+    /// The lead of `repo` leaves it, a repo it joined (spec 3b), in one transaction: the
+    /// join goes with its cursor and its piece, so the repo has no lead until one starts
+    /// there or joins it, and `system` posts the leave to the owner in a new thread about
+    /// the whole repo ("Lead left") on its board, a plain post mentioning the owner. The
+    /// lead keeps its name, its home repo and its other joins. Refuses a repo not on the
+    /// board or with no lead, the lead's home repo, and a join with anything in the way, in
+    /// one refusal naming each: a piece milestone not Done, a piece task with an assignee, a
+    /// post on the repo's board the lead has not read (`unread`), an open thread about a
+    /// piece milestone or one of its tasks. Returns the lead and the thread.
+    pub fn leave_lead(&mut self, repo: RepoId) -> Result<(Lead, ThreadId)> {
+        let at = now()?;
+        let cannot_write = self.cannot_write();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .context(cannot_write.clone())?;
+        refuse_missing_repo(&tx, repo).context(cannot_write.clone())??;
+        let Some(lead) = lead_of_repo(&tx, repo).context(cannot_write.clone())? else {
+            bail!("{repo} has no lead, so nobody can leave it");
+        };
+        let name = &lead.name;
+        let led = repos_led(&tx, repo).context(cannot_write.clone())?;
+        if led.is_some_and(|(home, _)| home == repo) {
+            bail!(
+                "{repo} is the home repo of {name}, and a lead never leaves its home repo; a \
+                 lead nobody runs any more is taken off with tower lead remove {repo}"
+            );
+        }
+        let piece = piece_of(&tx, repo).context(cannot_write.clone())?;
+        let ids = |sql: &str, with: &[&dyn rusqlite::ToSql]| -> rusqlite::Result<Vec<i64>> {
+            tx.prepare(sql)?.query_map(with, |r| r.get(0))?.collect()
+        };
+        let mut in_the_way: Vec<String> = Vec::new();
+        // Done as the board shows it: the lead's mark, with every task Done (MIGRATIONS[2]).
+        let open: Vec<MilestoneId> = ids(
+            "SELECT m.id FROM lead_piece p JOIN milestone m ON m.id = p.milestone_id \
+             WHERE p.repo_id = ?1 AND (NOT m.done OR EXISTS (SELECT 1 FROM task k \
+                 WHERE k.milestone_id = m.id AND k.parent_id IS NULL AND k.stage != ?2)) \
+             ORDER BY m.id",
+            params![repo.0, Stage::Done.name()],
+        )
+        .context(cannot_write.clone())?
+        .into_iter()
+        .map(MilestoneId)
+        .collect();
+        match open.len() {
+            0 => {}
+            1 => in_the_way.push(format!("{} is not Done", open[0])),
+            _ => in_the_way.push(format!("{} are not Done", listed(&open))),
+        }
+        let assigned: Vec<String> = tx
+            .prepare(
+                "SELECT k.id, k.assignee FROM task k \
+                 JOIN lead_piece p ON p.milestone_id = k.milestone_id \
+                 WHERE p.repo_id = ?1 AND k.assignee IS NOT NULL ORDER BY k.id",
+            )
+            .and_then(|mut q| {
+                q.query_map(params![repo.0], |r| {
+                    let assignee: String = r.get(1)?;
+                    Ok(format!("{} is assigned to {assignee}", TaskId(r.get(0)?)))
+                })?
+                .collect()
+            })
+            .context(cannot_write.clone())?;
+        in_the_way.extend(assigned);
+        let posts = unread(&tx, repo).context(cannot_write.clone())?;
+        if !posts.is_empty() {
+            let mut threads: Vec<ThreadId> = Vec::new();
+            for post in &posts {
+                if !threads.contains(&post.thread) {
+                    threads.push(post.thread);
+                }
+            }
+            let (n, posts_are) = match posts.len() {
+                1 => (1, "post on its board is one"),
+                n => (n, "posts on its board are ones"),
+            };
+            in_the_way.push(format!(
+                "{n} {posts_are} {name} has not read, in {} (tower lead unread {repo})",
+                listed(&threads)
+            ));
+        }
+        let threads: Vec<ThreadId> = ids(
+            "SELECT t.id FROM thread t WHERE t.resolved_at IS NULL \
+             AND (t.milestone_id IN (SELECT milestone_id FROM lead_piece WHERE repo_id = ?1) \
+                 OR t.task_id IN (SELECT k.id FROM task k JOIN lead_piece p \
+                     ON p.milestone_id = k.milestone_id WHERE p.repo_id = ?1)) \
+             ORDER BY t.id",
+            params![repo.0],
+        )
+        .context(cannot_write.clone())?
+        .into_iter()
+        .map(ThreadId)
+        .collect();
+        match threads.len() {
+            0 => {}
+            1 => in_the_way.push(format!("{} on the piece is open", threads[0])),
+            _ => in_the_way.push(format!("{} on the piece are open", listed(&threads))),
+        }
+        if !in_the_way.is_empty() {
+            bail!("{name} cannot leave {repo} yet: {}", in_the_way.join("; "));
+        }
+        let of = if piece.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", listed(&piece))
+        };
+        let text = format!(
+            "{OWNER_HANDLE} {name} left {repo}: its piece there{of} is done. {repo} has no \
+             lead until one starts there or joins it."
+        );
+        let text = check_message("message", &text)?;
+        // Opened while the repo still has its lead, and so its board.
+        let thread = new_thread(&tx, repo, None, None, LEAD_LEFT, &cannot_write)?;
+        append(
+            &tx,
+            thread,
+            SYSTEM_AUTHOR,
+            &text,
+            Kind::Plain,
+            at,
+            &cannot_write,
+        )?;
+        // Its cursor is on the row, and its piece goes with it.
+        tx.execute("DELETE FROM lead_repo WHERE repo_id = ?1", params![repo.0])
+            .context(cannot_write.clone())?;
+        tx.commit().context(cannot_write)?;
+        Ok((lead, thread))
+    }
+
+    /// The lead of the repo `of` names with every repo it leads: its home repo, and each
+    /// repo it joined with its piece. Refuses as `lead` does.
+    pub fn lead_repos(&mut self, of: RepoOf) -> Result<LeadRepos> {
+        let tx = self.conn.transaction()?;
+        let repo = repo_of(&tx, of)??;
+        let lead = lead_of_repo(&tx, repo)?.with_context(|| {
+            format!("{repo} has no lead yet; add one with tower lead add {repo}")
+        })?;
+        let (home, joined) =
+            repos_led(&tx, repo)?.context("the lead vanished while it was read")?;
+        let joined = (joined.into_iter())
+            .map(|repo| {
+                Ok(Joined {
+                    repo,
+                    piece: piece_of(&tx, repo)?,
+                })
+            })
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(LeadRepos { lead, home, joined })
     }
 
     /// Whether `repo` has a lead: `false` for a repo with none, or none any more, and an
@@ -4501,7 +5052,7 @@ impl Store {
         let mut repo_of: HashMap<i64, Vec<usize>> = HashMap::new();
         let mut stmt = tx.prepare(
             "SELECT m.id, m.repo_id, l.name, l.session, l.colour FROM milestone m \
-             LEFT JOIN lead l ON l.repo_id = m.repo_id WHERE m.repo_id IS NOT NULL",
+             LEFT JOIN lead_board l ON l.repo_id = m.repo_id WHERE m.repo_id IS NOT NULL",
         )?;
         let mut rows = stmt.query([])?;
         while let Some(r) = rows.next()? {
@@ -4580,7 +5131,8 @@ impl Store {
         let mut repos: Vec<Repo> = tx
             .prepare(
                 "SELECT r.id, r.path, r.link, r.folded, l.name, l.session, l.colour, \
-                 r.done_folded FROM repo r LEFT JOIN lead l ON l.repo_id = r.id ORDER BY r.id",
+                 r.done_folded FROM repo r LEFT JOIN lead_board l ON l.repo_id = r.id \
+                 ORDER BY r.id",
             )?
             .query_map([], |r| {
                 let lead = match r.get::<_, Option<String>>(4)? {
@@ -5080,12 +5632,13 @@ mod tests {
                 s(&[Some("3"), None])
             ]
         );
-        // Leads keep their ids, names, sessions, colours and Claude sessions, now on a repo;
-        // their inbox sockets go, and each is told of posts from the newest on.
+        // Leads keep their ids, names, sessions, colours and Claude sessions, now on a repo,
+        // their home repo; their inbox sockets go, and each is told of posts from the newest
+        // on.
         assert_eq!(
             rows(
-                "SELECT id, repo_id, name, session, colour, claude_session, told_upto, \
-                 deaf_thread FROM lead"
+                "SELECT lead_id, repo_id, name, session, colour, claude_session, told_upto, \
+                 deaf_thread FROM lead_board WHERE repo_id = home_repo ORDER BY lead_id"
             ),
             [
                 s(&[
@@ -6102,7 +6655,7 @@ mod tests {
     }
 
     #[test]
-    fn a_repo_has_one_lead_and_a_lead_one_repo() {
+    fn a_repo_has_one_lead_and_a_lead_that_leads_a_repo_is_told_to_join() {
         let (_dir, path) = temp_board();
         let mut store = Store::open(&path).unwrap();
         let m1 = store.add_milestone("a", "goal", None).unwrap();
@@ -6122,20 +6675,25 @@ mod tests {
                 m2,
                 "Catalogue-Lead",
                 "other",
-                "Catalogue-Lead already leads R1; a lead has one repo",
+                "Catalogue-Lead already leads R1; a lead that leads a repo joins another, on \
+                 the owner's words: tower lead join R2 --milestone M<n> --said \"<the \
+                 owner's words>\"",
             ),
             (
                 m2,
                 "catalogue-LEAD",
                 "other",
-                "catalogue-LEAD already leads R1; a lead has one repo",
+                "catalogue-LEAD already leads R1; a lead that leads a repo joins another, on \
+                 the owner's words: tower lead join R2 --milestone M<n> --said \"<the \
+                 owner's words>\"",
             ),
             (
                 m2,
                 "Other-Lead",
                 "cat-lead",
-                "the session cat-lead is already Catalogue-Lead, the lead of R1; \
-                 a lead has one repo",
+                "the session cat-lead is already Catalogue-Lead, the lead of R1; a lead that \
+                 leads a repo joins another, on the owner's words: tower lead join R2 \
+                 --milestone M<n> --said \"<the owner's words>\"",
             ),
         ];
         for (m, name, session, want) in cases {
@@ -6157,16 +6715,35 @@ mod tests {
         let raw = Connection::open(&path).unwrap();
         let insert = |m: i64, name: &str, session: &str| {
             raw.execute(
-                "INSERT INTO lead (repo_id, name, session, colour) \
+                "INSERT INTO lead (home_repo, name, session, colour) \
                  VALUES (?1, ?2, ?3, 'blue')",
                 params![m, name, session],
             )
             .unwrap_err()
             .to_string()
         };
-        assert!(insert(m1.0, "Other", "o").contains("UNIQUE constraint failed: lead.repo_id"));
+        assert!(insert(m1.0, "Other", "o").contains("UNIQUE constraint failed: lead.home_repo"));
         assert!(insert(m2.0, "LEAD", "o").contains("UNIQUE constraint failed: lead.name"));
         assert!(insert(m2.0, "Other", "S").contains("UNIQUE constraint failed: lead.session"));
+        // A repo is one lead's: a second lead cannot be its lead, by any path.
+        raw.execute_batch(
+            "INSERT INTO repo (path) VALUES (NULL);
+             INSERT INTO lead (home_repo, name, session, colour) VALUES (2, 'Two', 't', 'blue');
+             INSERT INTO lead_repo (repo_id, lead_id)
+                 SELECT 2, id FROM lead WHERE session = 't';",
+        )
+        .unwrap();
+        let second = raw
+            .execute(
+                "INSERT INTO lead_repo (repo_id, lead_id) SELECT 1, id FROM lead WHERE session = 't'",
+                [],
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(
+            second.contains("UNIQUE constraint failed: lead_repo.repo_id"),
+            "{second}"
+        );
     }
 
     #[test]
@@ -6264,7 +6841,7 @@ mod tests {
             .set_lead(RepoOf::Milestone(m1), Some("Renamed"), None, None)
             .unwrap();
         let colour: String = raw
-            .query_row("SELECT colour FROM lead WHERE repo_id = 1", [], |r| {
+            .query_row("SELECT colour FROM lead WHERE home_repo = 1", [], |r| {
                 r.get(0)
             })
             .unwrap();
@@ -6297,7 +6874,9 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err.to_string(),
-            "the session cat-lead is already Lead, the lead of R1; a lead has one repo"
+            "the session cat-lead is already Lead, the lead of R1; a lead that leads a repo \
+             joins another, on the owner's words: tower lead join R2 --milestone M<n> --said \
+             \"<the owner's words>\""
         );
     }
 
@@ -6351,7 +6930,7 @@ mod tests {
             .lead_milestone(m2, "Other", "other-lead", None)
             .unwrap();
         store.exec_sql(
-            "UPDATE lead SET name = 'Some Lead', session = 'Some Lead' WHERE repo_id = 1",
+            "UPDATE lead SET name = 'Some Lead', session = 'Some Lead' WHERE home_repo = 1",
         );
         let of = || RepoOf::Milestone(m1);
         for (name, session) in [(Some("Some Desk"), None), (None, Some("Some Desk"))] {
@@ -6466,13 +7045,13 @@ mod tests {
                 m1,
                 Some("CHECKOUT-LEAD"),
                 None,
-                "CHECKOUT-LEAD already leads R2; a lead has one repo",
+                "CHECKOUT-LEAD already leads R2; a name and a session are one lead's",
             ),
             (
                 m1,
                 None,
                 Some("Checkout-Lead"),
-                "the session Checkout-Lead is already Checkout-Lead, the lead of R2; a lead has one repo",
+                "the session Checkout-Lead is already Checkout-Lead, the lead of R2; a name and a session are one lead's",
             ),
             (m1, Some(" "), None, "the lead name is empty"),
             (
@@ -7731,7 +8310,7 @@ mod tests {
         let (upto, newest): (i64, i64) = store
             .conn
             .query_row(
-                "SELECT (SELECT told_upto FROM lead WHERE repo_id = 2), max(id) FROM message",
+                "SELECT (SELECT told_upto FROM lead_repo WHERE repo_id = 2), max(id) FROM message",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -9280,5 +9859,649 @@ mod tests {
             bad.is_err(),
             "a signal the watch does not know is still refused"
         );
+    }
+
+    /// A board to join on: R1 with M1, the home repo of home-lead, attached as sess-home;
+    /// R2 with M2 and M3 and no lead; R3 with M4, the home repo of other-lead.
+    fn board_to_join(path: &Path) -> Store {
+        let mut store = Store::open(path).unwrap();
+        store.exec_sql("INSERT INTO repo (path) VALUES (NULL), (NULL), (NULL)");
+        for (title, repo) in [("home", 1), ("piece a", 2), ("piece b", 2), ("other", 3)] {
+            store
+                .add_milestone(title, "goal", Some(RepoId(repo)))
+                .unwrap();
+        }
+        for (repo, name) in [(1, "home-lead"), (3, "other-lead")] {
+            store
+                .add_lead(RepoOf::Repo(RepoId(repo)), name, name, None)
+                .unwrap();
+        }
+        store.attach_lead(RepoId(1), "sess-home").unwrap();
+        store
+    }
+
+    /// How many rows `table` holds.
+    fn count(store: &Store, table: &str) -> i64 {
+        store
+            .conn
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// The posts on `repo`'s board its lead has not read, by message id.
+    fn unread_ids(store: &Store, repo: i64) -> Vec<i64> {
+        (unread(&store.conn, RepoId(repo)).unwrap().iter())
+            .map(|p| p.id)
+            .collect()
+    }
+
+    /// Schema 22 (spec 3b): a board of one lead per repo upgrades to a lead row per session
+    /// and a row per repo led, every lead keeping its id, its home repo, its cursor, its
+    /// not-listening episode, the item it shares, its turns and its Claude session.
+    #[test]
+    fn a_schema_21_board_upgrades_to_a_lead_per_session_and_loses_nothing() {
+        let (_dir, path) = temp_board();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        for sql in &MIGRATIONS[..21] {
+            conn.execute_batch(sql).unwrap();
+        }
+        // Four repos, R3 with no lead. Leads 2, 5 and 7 (ids out of repo order) lead R4, R1
+        // and R2. Two and Four are in open episodes (T4, T5) and share the owner's item T6.
+        // Cursors: One has read nothing, Two up to message 4, Four up to message 3. A lead
+        // with the highest id, 9, was taken off the board before the upgrade.
+        conn.execute_batch(
+            "INSERT INTO repo (path) VALUES (NULL), (NULL), (NULL), (NULL);
+             INSERT INTO milestone (title, goal, repo_id) VALUES
+               ('a', 'g', 1), ('b', 'g', 2), ('c', 'g', 4);
+             INSERT INTO task (milestone_id, title) VALUES (1, 'one'), (2, 'two'), (3, 'three');
+             INSERT INTO thread (repo_id, milestone_id, task_id, title) VALUES
+               (NULL, NULL, 1, 'Task one'),
+               (NULL, 2, NULL, 'About b'),
+               (NULL, NULL, 3, 'Task three'),
+               (2, NULL, NULL, 'Lead not listening'),
+               (4, NULL, NULL, 'Lead not listening'),
+               (2, NULL, NULL, 'Lead not listening');
+             INSERT INTO message (thread_id, author, text, posted_at) VALUES
+               (1, 'dev-1-a', 'one', 10),
+               (2, 'dev-2-b', 'two', 11),
+               (3, 'dev-3-c', 'three', 12),
+               (1, 'dev-1-a', 'again', 13),
+               (2, 'dev-2-b', 'more', 14),
+               (3, 'dev-3-c', 'later', 15),
+               (2, 'two-lead', 'mine', 16),
+               (4, 'system', 'Two is not listening', 17),
+               (5, 'system', 'Four is not listening', 17),
+               (6, 'system', 'Two and Four are not listening', 17);
+             INSERT INTO lead (id, repo_id, name, session, colour, claude_session, told_upto,
+                 deaf_thread, quiet_turns, turns, turn_error, told_thread) VALUES
+               (2, 4, 'Four', 'four-lead', 'teal', 'sess-4', 3, 5, 7, 9, 'API Error: 529', 6),
+               (5, 1, 'One', 'one-lead', 'blue', NULL, 0, NULL, NULL, 0, NULL, NULL),
+               (7, 2, 'Two', 'two-lead', 'pink', 'sess-2', 4, 4, 4, 4, 'API Error: 529', 6);
+             INSERT INTO lead (id, repo_id, name, session, colour) VALUES
+               (9, 3, 'Old', 'old-lead', 'green');
+             DELETE FROM lead WHERE id = 9;
+             INSERT INTO retired_lead (name) VALUES ('old-lead');
+             PRAGMA user_version = 21;",
+        )
+        .unwrap();
+        drop(conn);
+
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(read_version(&store.conn).unwrap(), SCHEMA_VERSION);
+        let lead = |name: &str, session: &str, colour| Lead {
+            name: name.into(),
+            session: session.into(),
+            colour: Some(colour),
+        };
+        let error = Some("API Error: 529".to_string());
+        assert_eq!(
+            store.leads().unwrap(),
+            [
+                Registered {
+                    repo: RepoId(1),
+                    lead: lead("One", "one-lead", Colour::Blue),
+                    claude_session: None,
+                    deaf: None,
+                    turns: 0,
+                    quiet_turns: None,
+                    turn_error: None,
+                },
+                Registered {
+                    repo: RepoId(2),
+                    lead: lead("Two", "two-lead", Colour::Pink),
+                    claude_session: Some("sess-2".into()),
+                    deaf: Some(ThreadId(4)),
+                    turns: 4,
+                    quiet_turns: Some(4),
+                    turn_error: error.clone(),
+                },
+                Registered {
+                    repo: RepoId(4),
+                    lead: lead("Four", "four-lead", Colour::Teal),
+                    claude_session: Some("sess-4".into()),
+                    deaf: Some(ThreadId(5)),
+                    turns: 9,
+                    quiet_turns: Some(7),
+                    turn_error: error,
+                },
+            ]
+        );
+        // Each lead keeps its id and the item it shares, and its repo is its home repo.
+        let kept: Vec<(i64, i64, Option<i64>)> = store
+            .conn
+            .prepare("SELECT id, home_repo, told_thread FROM lead ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(kept, [(2, 4, Some(6)), (5, 1, None), (7, 2, Some(6))]);
+        // One row per repo led, each with the cursor its lead had there; R3 has no lead.
+        let led: Vec<(i64, i64, i64)> = store
+            .conn
+            .prepare("SELECT repo_id, lead_id, told_upto FROM lead_repo ORDER BY repo_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(led, [(1, 5, 0), (2, 7, 4), (4, 2, 3)]);
+        assert!(!store.has_lead(RepoId(3)).unwrap());
+        // So each lead's unread posts are what its cursor says: nothing told twice or lost.
+        assert_eq!(unread_ids(&store, 1), [1, 4]);
+        assert_eq!(unread_ids(&store, 2), [5]);
+        assert_eq!(unread_ids(&store, 4), [6]);
+        // Nobody joined anything, and the rest of the board is as it was.
+        assert_eq!(count(&store, "lead_piece"), 0);
+        assert_eq!(count(&store, "message"), 10);
+        assert_eq!(count(&store, "thread"), 6);
+        let retired: String = store
+            .conn
+            .query_row("SELECT group_concat(name) FROM retired_lead", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(retired, "old-lead");
+        // The episodes still end as before: Two's, then Four's, the last in the shared item.
+        assert_eq!(
+            store
+                .lead_listening(RepoId(2), "Two listens again.", 20)
+                .unwrap(),
+            Some((ThreadId(4), None))
+        );
+        assert_eq!(
+            store
+                .lead_listening(RepoId(4), "Four listens again.", 21)
+                .unwrap(),
+            Some((ThreadId(5), Some(ThreadId(6))))
+        );
+        // The id counter came along: a new lead gets an id above the removed lead's 9,
+        // never 8, the next after the highest id still on the board.
+        let three = RepoOf::Repo(RepoId(3));
+        store
+            .add_lead(three, "three-lead", "three-lead", None)
+            .unwrap();
+        let id: i64 = store
+            .conn
+            .query_row("SELECT lead_id FROM lead_repo WHERE repo_id = 3", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(id, 10);
+    }
+
+    /// Every refusal of a join, by `check_join` (what `tower lead join` runs) and by
+    /// `join_lead` alike, and neither writes anything.
+    #[test]
+    fn a_join_is_refused_without_the_owners_words_a_lead_a_free_repo_or_its_piece() {
+        let (_dir, path) = temp_board();
+        let mut store = board_to_join(&path);
+        let loose = store.add_milestone("loose", "goal", None).unwrap();
+        assert_eq!(loose, MilestoneId(5));
+        let home = Some("sess-home");
+        let go = Some("lead the checkout piece too");
+        let m = MilestoneId;
+        type Case<'a> = (
+            Option<&'a str>,
+            i64,
+            Vec<MilestoneId>,
+            Option<&'a str>,
+            &'a str,
+        );
+        let cases: [Case; 11] = [
+            (
+                home,
+                2,
+                vec![m(2)],
+                None,
+                "a lead joins a repo only on the owner's words: quote them with --said",
+            ),
+            (
+                home,
+                2,
+                vec![m(2)],
+                Some(" \n "),
+                "a lead joins a repo only on the owner's words: quote them with --said",
+            ),
+            (
+                None,
+                2,
+                vec![m(2)],
+                go,
+                "CLAUDE_CODE_SESSION_ID is not set: run tower lead join from the lead's own",
+            ),
+            (
+                Some("sess-x"),
+                2,
+                vec![m(2)],
+                go,
+                "the Claude session sess-x is no lead's: a lead joins a repo from its own",
+            ),
+            (home, 9, vec![m(2)], go, "there is no repo R9 on the board"),
+            (
+                home,
+                3,
+                vec![m(4)],
+                go,
+                "R3 has a lead, other-lead, and a repo has one lead. To hand R3 over, the owner \
+                 stops other-lead first and takes it off with tower lead remove R3",
+            ),
+            (
+                home,
+                1,
+                vec![m(1)],
+                go,
+                "R1 is the home repo of home-lead, which leads it whole already",
+            ),
+            (
+                home,
+                2,
+                vec![],
+                go,
+                "a join names its piece: the milestones of R2 the lead works there",
+            ),
+            (
+                home,
+                2,
+                vec![m(2), m(9)],
+                go,
+                "there is no milestone M9 on the board",
+            ),
+            (
+                home,
+                2,
+                vec![m(2), m(1)],
+                go,
+                "M1 is in R1, not R2: a join names milestones of the repo it joins",
+            ),
+            (
+                home,
+                2,
+                vec![m(5)],
+                go,
+                "M5 is in no repo yet; set its repo first: tower milestone set M5 --repo R2",
+            ),
+        ];
+        for (session, repo, piece, said, want) in &cases {
+            let repo = RepoId(*repo);
+            let checked = store.check_join(*session, repo, piece, *said).unwrap_err();
+            assert!(checked.to_string().starts_with(want), "{checked}");
+            let joined = store.join_lead(*session, repo, piece, *said).unwrap_err();
+            assert_eq!(joined.to_string(), checked.to_string());
+        }
+        assert_eq!(count(&store, "lead_repo"), 2);
+        assert_eq!(count(&store, "lead_piece"), 0);
+        assert_eq!(count(&store, "thread"), 0);
+        // The checks alone pass a good join and still write nothing.
+        let lead = store.check_join(home, RepoId(2), &[m(2)], go).unwrap();
+        assert_eq!(lead.name, "home-lead");
+        assert_eq!(count(&store, "lead_repo"), 2);
+        assert_eq!(count(&store, "thread"), 0);
+        // A repo joined once has its lead: the same lead is refused too.
+        store.join_lead(home, RepoId(2), &[m(2)], go).unwrap();
+        let err = store.join_lead(home, RepoId(2), &[m(3)], go).unwrap_err();
+        assert_eq!(err.to_string(), "home-lead joined R2 already");
+        assert_eq!(count(&store, "lead_piece"), 1);
+    }
+
+    /// A join makes the lead the joined repo's lead beside its home repo, records the
+    /// piece, posts the owner's words quoted on that repo's board, and starts its cursor
+    /// there after that post.
+    #[test]
+    fn a_join_records_the_piece_and_posts_the_owners_words_on_the_joined_board() {
+        let (_dir, path) = temp_board();
+        let mut store = board_to_join(&path);
+        let piece = [MilestoneId(3), MilestoneId(2), MilestoneId(3)];
+        let said = "lead the checkout piece too\n@other-lead knows";
+        let (lead, thread) = store
+            .join_lead(Some("sess-home"), RepoId(2), &piece, Some(said))
+            .unwrap();
+        assert_eq!((lead.name.as_str(), thread), ("home-lead", ThreadId(1)));
+        let want = LeadRepos {
+            lead: lead.clone(),
+            home: RepoId(1),
+            joined: vec![Joined {
+                repo: RepoId(2),
+                piece: vec![MilestoneId(2), MilestoneId(3)],
+            }],
+        };
+        for repo in [1, 2] {
+            assert_eq!(store.lead_repos(RepoOf::Repo(RepoId(repo))).unwrap(), want);
+            assert_eq!(store.lead(RepoOf::Repo(RepoId(repo))).unwrap().0, lead);
+        }
+        // Its session is still its home repo's, where its own threads go.
+        assert_eq!(store.lead_of_session("sess-home").unwrap(), Some(RepoId(1)));
+        let (title, author, text): (String, String, String) = store
+            .conn
+            .query_row(
+                "SELECT t.title, m.author, m.text FROM message m \
+                 JOIN thread t ON t.id = m.thread_id JOIN thread_board b ON b.id = t.id \
+                 WHERE b.repo_id = 2",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (title.as_str(), author.as_str()),
+            (LEAD_JOINED, SYSTEM_AUTHOR)
+        );
+        assert_eq!(
+            text,
+            "home-lead joined R2 for M2 and M3, on the owner's words:\n\
+             > lead the checkout piece too\n> @other-lead knows"
+        );
+        // The quoted name is no mention, and the join's own post is not unread.
+        assert!(mentioned(&text).is_empty(), "{:?}", mentioned(&text));
+        assert_eq!(unread_ids(&store, 2), [0i64; 0]);
+        // What is posted there from now on is: on that board only.
+        let t = store.add_task(MilestoneId(2), "basket").unwrap();
+        store
+            .open_thread(
+                &BoardOf::Milestone(MilestoneId(2)),
+                "dev-1-basket",
+                Some(t),
+                "Basket",
+                "starting",
+            )
+            .unwrap();
+        assert_eq!(store.unread_count(RepoId(2)).unwrap(), 1);
+        assert_eq!(store.unread_count(RepoId(1)).unwrap(), 0);
+    }
+
+    /// Every refusal of a leave, each naming what is in the way, and a clean leave: the
+    /// owner is told on that repo's board, the join goes with its cursor and piece, and the
+    /// lead keeps its name and its home repo.
+    #[test]
+    fn a_leave_is_refused_while_anything_of_the_piece_is_open_and_then_tells_the_owner() {
+        let (_dir, path) = temp_board();
+        let mut store = board_to_join(&path);
+        let refused =
+            |store: &mut Store, repo: i64| store.leave_lead(RepoId(repo)).unwrap_err().to_string();
+        assert_eq!(refused(&mut store, 9), "there is no repo R9 on the board");
+        assert_eq!(
+            refused(&mut store, 2),
+            "R2 has no lead, so nobody can leave it"
+        );
+        let home = "R1 is the home repo of home-lead, and a lead never leaves its home repo; \
+                    a lead nobody runs any more is taken off with tower lead remove R1";
+        assert_eq!(refused(&mut store, 1), home);
+        let piece = [MilestoneId(2), MilestoneId(3)];
+        store
+            .join_lead(Some("sess-home"), RepoId(2), &piece, Some("go"))
+            .unwrap();
+        // Its home repo stays its home repo with a join beside it.
+        assert_eq!(refused(&mut store, 1), home);
+        let t1 = store.add_task(MilestoneId(2), "basket").unwrap();
+        let t2 = store.add_task(MilestoneId(3), "payment").unwrap();
+        let assignee = TaskFields {
+            assignee: Some("dev-1-basket"),
+            ..TaskFields::default()
+        };
+        store.set_task(t1, assignee).unwrap();
+        let (thread, _) = store
+            .open_thread(
+                &BoardOf::Milestone(MilestoneId(2)),
+                "dev-1-basket",
+                Some(t1),
+                "Basket",
+                "starting",
+            )
+            .unwrap();
+        assert_eq!(thread, ThreadId(2));
+        // Everything in the way at once, each named.
+        let milestones = "M2 and M3 are not Done";
+        let assigned = "#1 is assigned to dev-1-basket";
+        let not_read = "1 post on its board is one home-lead has not read, in T2 (tower lead \
+                      unread R2)";
+        let open = "T2 on the piece is open";
+        let cannot =
+            |parts: &[&str]| format!("home-lead cannot leave R2 yet: {}", parts.join("; "));
+        assert_eq!(
+            refused(&mut store, 2),
+            cannot(&[milestones, assigned, not_read, open])
+        );
+        // One piece milestone Done is not the piece Done.
+        for t in [t1, t2] {
+            store.set_task_stage(t, Stage::Done).unwrap();
+        }
+        store.mark_milestone_done(MilestoneId(2)).unwrap();
+        assert_eq!(
+            refused(&mut store, 2),
+            cannot(&["M3 is not Done", assigned, not_read, open])
+        );
+        store.mark_milestone_done(MilestoneId(3)).unwrap();
+        assert_eq!(refused(&mut store, 2), cannot(&[assigned, not_read, open]));
+        store.unassign(t1).unwrap();
+        assert_eq!(refused(&mut store, 2), cannot(&[not_read, open]));
+        // A second unread post, in a thread about the piece's other milestone.
+        store
+            .open_thread(
+                &BoardOf::Milestone(MilestoneId(3)),
+                "qa-2-payment",
+                None,
+                "Payment",
+                "tested",
+            )
+            .unwrap();
+        assert_eq!(
+            refused(&mut store, 2),
+            cannot(&[
+                "2 posts on its board are ones home-lead has not read, in T2 and T3 (tower \
+                 lead unread R2)",
+                "T2 and T3 on the piece are open"
+            ])
+        );
+        assert_eq!(store.tell_lead(RepoId(2), |_| Ok(())).unwrap(), 2);
+        assert_eq!(
+            refused(&mut store, 2),
+            cannot(&["T2 and T3 on the piece are open"])
+        );
+        store
+            .resolve_thread(ThreadId(3), "home-lead", "seen")
+            .unwrap();
+        assert_eq!(refused(&mut store, 2), cannot(&[open]));
+        // Nothing was written by any refusal: the join and its piece are whole.
+        assert_eq!(count(&store, "lead_repo"), 3);
+        assert_eq!(count(&store, "lead_piece"), 2);
+        store.resolve_thread(thread, "home-lead", "done").unwrap();
+
+        // The "Lead joined" thread, about the whole repo, is not the piece's: the leave goes.
+        let (lead, told) = store.leave_lead(RepoId(2)).unwrap();
+        assert_eq!((lead.name.as_str(), told), ("home-lead", ThreadId(4)));
+        let (title, author, text): (String, String, String) = store
+            .conn
+            .query_row(
+                "SELECT t.title, m.author, m.text FROM message m \
+                 JOIN thread t ON t.id = m.thread_id WHERE t.id = 4",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (title.as_str(), author.as_str()),
+            (LEAD_LEFT, SYSTEM_AUTHOR)
+        );
+        assert_eq!(
+            text,
+            "@manager home-lead left R2: its piece there (M2 and M3) is done. R2 has no lead \
+             until one starts there or joins it."
+        );
+        // The join went with its cursor and piece; the lead, its name and its home did not.
+        assert!(!store.has_lead(RepoId(2)).unwrap());
+        assert_eq!(count(&store, "lead_repo"), 2);
+        assert_eq!(count(&store, "lead_piece"), 0);
+        assert_eq!(count(&store, "retired_lead"), 0);
+        let after = store.lead_repos(RepoOf::Repo(RepoId(1))).unwrap();
+        assert_eq!(
+            (after.lead, after.home, after.joined),
+            (lead, RepoId(1), vec![])
+        );
+        assert_eq!(store.lead_of_session("sess-home").unwrap(), Some(RepoId(1)));
+        // R2 is free again: another lead can start there.
+        store
+            .add_lead(RepoOf::Repo(RepoId(2)), "piece-lead", "piece-lead", None)
+            .unwrap();
+    }
+
+    /// `tower lead set` changes the lead, so every repo it leads, and a name or session is
+    /// taken only when another lead has it.
+    #[test]
+    fn setting_a_lead_changes_it_on_every_repo_it_leads() {
+        let (_dir, path) = temp_board();
+        let mut store = board_to_join(&path);
+        store
+            .join_lead(Some("sess-home"), RepoId(2), &[MilestoneId(2)], Some("go"))
+            .unwrap();
+        // Through the joined repo, to its own name in another case and a new session.
+        let (lead, repo) = store
+            .set_lead(
+                RepoOf::Repo(RepoId(2)),
+                Some("Home-Lead"),
+                Some("takeover"),
+                Some(Colour::Green),
+            )
+            .unwrap();
+        assert_eq!(repo, RepoId(2));
+        let want = Lead {
+            name: "Home-Lead".into(),
+            session: "takeover".into(),
+            colour: Some(Colour::Green),
+        };
+        assert_eq!(lead, want);
+        for repo in [1, 2] {
+            assert_eq!(store.lead(RepoOf::Repo(RepoId(repo))).unwrap().0, want);
+        }
+        assert_eq!(count(&store, "lead"), 2);
+        // The new session attaches afresh, once, for both repos.
+        assert_eq!(store.lead_of_session("sess-home").unwrap(), None);
+        store.attach_lead(RepoId(2), "sess-new").unwrap();
+        assert_eq!(store.lead_of_session("sess-new").unwrap(), Some(RepoId(1)));
+        // Another lead's name or session stays its own, whichever repo names the lead.
+        for repo in [1, 2] {
+            let of = RepoOf::Repo(RepoId(repo));
+            let err = store
+                .set_lead(of, Some("other-lead"), None, None)
+                .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "other-lead already leads R3; a name and a session are one lead's"
+            );
+            let err = store
+                .set_lead(of, None, Some("Other-Lead"), None)
+                .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "the session Other-Lead is already other-lead, the lead of R3; a name and a \
+                 session are one lead's"
+            );
+        }
+        assert_eq!(store.lead(RepoOf::Repo(RepoId(2))).unwrap().0, want);
+    }
+
+    /// A lead with joined repos is not taken off the board, by `tower lead remove` on any
+    /// of its repos or `tower repo remove` of its home repo, and a piece milestone does not
+    /// leave the joined repo, until the lead has left; then each goes through.
+    #[test]
+    fn a_lead_with_joined_repos_leaves_them_before_it_is_removed() {
+        let (_dir, path) = temp_board();
+        let mut store = board_to_join(&path);
+        store
+            .join_lead(Some("sess-home"), RepoId(2), &[MilestoneId(2)], Some("go"))
+            .unwrap();
+        let err = store.remove_lead(RepoId(1), "gone").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "home-lead still leads R2, which it joined: it leaves first, with tower lead leave \
+             R2, then tower lead remove R1"
+        );
+        let err = store.remove_lead(RepoId(2), "gone").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "home-lead joined R2 for a piece of work, and its home repo is R1: a joined repo \
+             is left, not removed: tower lead leave R2"
+        );
+        // Its home repo, emptied, still cannot go and take the lead with it.
+        let to = |repo: i64| MilestoneFields {
+            repo: Some(RepoId(repo)),
+            ..MilestoneFields::default()
+        };
+        store.set_milestone(MilestoneId(1), to(3)).unwrap();
+        let err = store.remove_repo(RepoId(1)).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "home-lead still leads R2, which it joined: it leaves first, with tower lead leave \
+             R2, then tower repo remove R1"
+        );
+        // A piece milestone stays in the repo joined for it; another milestone there moves.
+        let err = store.set_milestone(MilestoneId(2), to(3)).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "M2 is in the piece home-lead joined R2 for, so it stays in R2 until home-lead \
+             leaves it: tower lead leave R2"
+        );
+        store.set_milestone(MilestoneId(2), to(2)).unwrap();
+        store.set_milestone(MilestoneId(3), to(3)).unwrap();
+        assert_eq!(count(&store, "lead"), 2);
+        assert_eq!(count(&store, "lead_repo"), 3);
+        assert_eq!(count(&store, "lead_piece"), 1);
+
+        // Its piece done, it leaves, and then it can be removed: its name is retired.
+        let t = store.add_task(MilestoneId(2), "basket").unwrap();
+        store.set_task_stage(t, Stage::Done).unwrap();
+        store.mark_milestone_done(MilestoneId(2)).unwrap();
+        store.leave_lead(RepoId(2)).unwrap();
+        store.set_milestone(MilestoneId(2), to(3)).unwrap();
+        let (lead, _) = store.remove_lead(RepoId(1), "gone").unwrap();
+        assert_eq!(lead.name, "home-lead");
+        assert_eq!(count(&store, "lead"), 1);
+        assert_eq!(count(&store, "lead_repo"), 1);
+        assert_eq!(count(&store, "retired_lead"), 1);
+        assert_eq!(
+            store.lead(RepoOf::Repo(RepoId(3))).unwrap().0.name,
+            "other-lead"
+        );
+    }
+
+    /// A joined repo removed takes only the join: its lead stays, on its home repo.
+    #[test]
+    fn removing_a_joined_repo_takes_the_join_and_leaves_its_lead() {
+        let (_dir, path) = temp_board();
+        let mut store = board_to_join(&path);
+        store
+            .join_lead(Some("sess-home"), RepoId(2), &[MilestoneId(2)], Some("go"))
+            .unwrap();
+        // A repo goes only once it holds nothing, which a piece's milestone never allows
+        // through tower: emptied by hand, as a board repaired by hand would be.
+        store.exec_sql("DELETE FROM milestone WHERE repo_id = 2");
+        assert_eq!(count(&store, "lead_piece"), 0);
+        let removed = store.remove_repo(RepoId(2)).unwrap();
+        assert_eq!(removed.lead.unwrap().name, "home-lead");
+        assert_eq!((removed.threads, removed.messages), (1, 1));
+        assert_eq!(count(&store, "lead"), 2);
+        assert_eq!(count(&store, "lead_repo"), 2);
+        let after = store.lead_repos(RepoOf::Repo(RepoId(1))).unwrap();
+        assert_eq!((after.home, after.joined), (RepoId(1), vec![]));
+        assert_eq!(store.lead_of_session("sess-home").unwrap(), Some(RepoId(1)));
     }
 }

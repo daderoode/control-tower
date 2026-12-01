@@ -9,6 +9,32 @@ tag's date, and a new empty Unreleased goes above it.
 
 ## [Unreleased]
 
+### Added
+
+- **The board records a lead's repos** (#191, part of #141).
+  - A lead is one row per session and leads one or more repos: its home repo, and the
+    repos it joins for a piece of work. A repo still has one lead. The board upgrades to
+    schema 22, and every lead keeps its name, session, colour, read cursor, turns and open
+    "Lead not listening" episode. After upgrading, a running lead's waiter (the old
+    `tower lead wait`, still running) ends once with a board error, and is armed again.
+  - `tower lead join <R> --milestone <M>... --said "<the owner's words>"` checks a join:
+    refused without the owner's words, from a session no lead attached, for a repo that
+    has any lead, and for a milestone not in that repo. It is not switched on yet: after
+    its checks it is refused with "joining needs the next tower" and writes nothing, until
+    `tower lead wait` covers a joined repo (#192).
+  - `tower lead leave <R>` gives a joined repo up. It is refused for the home repo, and
+    while a piece milestone is not Done, a piece task is assigned, a post on that repo's
+    board is unread or a thread on the piece is open, naming each. The board posts the
+    leave to the owner on that repo's board, and the lead keeps its name.
+
+### Changed
+
+- `tower lead add` refuses a name or session that already leads a repo by naming `tower
+  lead join` (#191).
+- `tower lead set` changes the lead on every repo it leads; `tower lead remove` and `tower
+  repo remove` of a home repo are refused while the lead still leads repos it joined, and
+  `tower milestone set --repo` for a milestone of a piece (#191).
+
 ## [0.9.2] - 2026-11-30
 
 ### Fixed

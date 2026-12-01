@@ -130,7 +130,7 @@ Signed off by the owner on 2026-12-01 ("signed off, go"), with the owner's decis
     - one `lead` row per session: name and session (unique), colour, its Claude session, turns, its quiet and failed-turn state, its home repo, and its not-listening episode;
     - one row per repo it leads: the repo (its primary key, so a repo can never have two leads), the lead, and that repo's read cursor.
   - **The migration** folds the one-row-per-repo leads of before into this with nothing lost. It is tested on a populated board, every cursor and episode included.
-  - **The piece is recorded.** A join names the piece's milestones in that repo, stored on the join. They are the only milestones of that repo the lead works. The home repo is led whole, so a piece needs no record there (lead decision, 2026-12-01).
+  - **The piece is recorded.** A join names the piece's milestones in that repo, stored on the join. They are the only milestones of that repo the lead works. The home repo is led whole, so a piece needs no record there (lead decision, 2026-12-01). A milestone of a piece stays in the repo joined for it: `tower milestone set --repo` is refused for it until the lead leaves (lead decision, 2026-12-01).
   - **The lead is the only session that writes to the owner** about every repo it leads (lead decision, 2026-12-01).
 - **Joining**
   - `tower lead join <R2> --milestone <M> [--milestone ...] --said "<the owner's words>"`. The owner names the repo. The command is refused without the quote, and it posts the quote on R2's board.
@@ -148,14 +148,14 @@ Signed off by the owner on 2026-12-01 ("signed off, go"), with the owner's decis
   - It never retires the lead's name. The board posts the leave to the owner itself, on R2's board, as a plain post mentioning the owner (lead decision, 2026-12-01).
   - A leave drops the join with its cursor and lock. R2 then has no lead until one starts there or joins it (lead decision, 2026-12-01).
 - **Listening, one per lead**
-  - `tower lead wait` (and `tower lead unread`) with no repo covers every repo the session leads. It re-reads that set on every look, so a join or leave needs no re-arm. One waiter holds each repo's lock. `tower lead wait R1` keeps working, so old waiters survive the upgrade.
+  - `tower lead wait` (and `tower lead unread`) with no repo covers every repo the session leads. It re-reads that set on every look, so a join or leave needs no re-arm. One waiter holds each repo's lock. The command form `tower lead wait R1` keeps working after the upgrade; a waiter already running across it ends once with a board error and is armed again (lead decision, 2026-12-01).
   - The Stop hook holds a turn for unread posts on any of the lead's repos.
   - The SessionStart re-brief prints home, each joined repo with its piece milestones, and the joined-repo rules.
   - The watch judges listening per lead: listening means one waiter holds every repo's lock. A lead gets one not-listening item, on its home board, naming its repos. A join or leave updates that item rather than raising another.
   - **Delivery:** one lead on several boards is one recipient. The reply that a lead hears only its own board (section 3a, Lead to lead) never fires for the same lead.
 - **Takeover, rename and handover**
   - `tower lead set --session/--name` acts on the lead and all its repos in one step.
-  - `tower lead remove` on a lead with joined repos is refused until it has left them.
+  - `tower lead remove` on a lead with joined repos is refused until it has left them. So is `tower repo remove` of its home repo, which would take the lead with it (lead decision, 2026-12-01).
 - **Names** stay `<home repo>-lead` (#92), and must be mentionable (#184).
 
 ## 4. Work mechanics

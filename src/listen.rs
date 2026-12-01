@@ -3,8 +3,8 @@
 //! Bash command, which ends when a post is unread and so wakes the lead only then, with its
 //! Stop hook as the backstop and the watch saying when it is not listening.
 //!
-//! One cursor, one source of truth: `lead.told_upto` on the board, the last message the lead
-//! has been told of. A post is unread while it is on the lead's repo board, after that
+//! One cursor, one source of truth: `lead_repo.told_upto` on the board, the last message the
+//! lead has been told of. A post is unread while it is on the lead's repo board, after that
 //! cursor, not the lead's own and not a progress post, which is its task's doing line and
 //! asks nothing of the lead (`Store::tell_lead`, #187). `unread` and the Stop hook tell
 //! and move it, after the telling and only from where they read it, so a telling
@@ -2185,7 +2185,7 @@ mod tests {
     fn a_lead_a_post_cannot_mention_is_told_how_to_rename_when_it_attaches() {
         let (_dir, db, mut store) = board();
         store.exec_sql(
-            "UPDATE lead SET name = 'Other Lead', session = 'Other Lead' WHERE repo_id = 2",
+            "UPDATE lead SET name = 'Other Lead', session = 'Other Lead' WHERE home_repo = 2",
         );
         let rename = "control-tower: your session name, \"Other Lead\", cannot be mentioned \
                       whole in a post, so no one can address you by it. Rename: ask the owner \
@@ -2210,7 +2210,7 @@ mod tests {
             assert_eq!(attached(&mut store, 2), Some(id), "{source}");
         }
         // Only its display name: the session is the name to take.
-        store.exec_sql("UPDATE lead SET session = 'other-lead' WHERE repo_id = 2");
+        store.exec_sql("UPDATE lead SET session = 'other-lead' WHERE home_repo = 2");
         let lists = claude_lists(&[("sess-4", "other-lead")]);
         let reply = session_start(
             &db,

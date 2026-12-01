@@ -322,7 +322,12 @@ fn registers_leads_and_refuses_a_second_lead_either_way() {
             &db,
             &["lead", "add", &r3, "--name", name, "--session", session],
         );
-        assert_refused(&out, "a lead has one repo");
+        assert_refused(
+            &out,
+            &format!(
+                "a lead that leads a repo joins another, on the owner's words: tower lead join {r3}"
+            ),
+        );
     }
     let board = Store::open(&db).unwrap().load().unwrap();
     assert_eq!(board.milestones[2].lead, None);
@@ -401,7 +406,7 @@ fn changes_a_lead_and_refuses_what_add_refuses() {
                 "--session",
                 "Cat-Lead-Two",
             ],
-            "a lead has one repo",
+            "a lead that leads a repo joins another, on the owner's words: tower lead join",
         ),
     ];
     for (args, message) in cases {
@@ -3511,7 +3516,7 @@ fn a_stop_counted_while_a_waiter_arms_is_absorbed_by_its_baseline() {
     // Meanwhile the re-armed waiter takes its lock and its baseline lands first, as
     // `tower lead wait` writes it.
     let _waiter = r1_waiter_runs(&db);
-    conn.execute_batch("UPDATE lead SET quiet_turns = turns WHERE repo_id = 1; COMMIT")
+    conn.execute_batch("UPDATE lead SET quiet_turns = turns WHERE home_repo = 1; COMMIT")
         .unwrap();
     let out = hook.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", text(&out.stderr));
@@ -4892,12 +4897,13 @@ fn a_waiter_that_cannot_read_the_board_fails_and_never_says_its_lead_is_gone() {
         );
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    // The board can no longer be read as the waiter reads it (its leads table gone): a
-    // read error, not a lead taken off. It fails, so the lead reads why, and keeps its
-    // lock file; it never says the lead is gone.
+    // The board can no longer be read as the waiter reads it (the view it reads a repo's
+    // lead through is gone; renaming the leads table would not do, as SQLite makes the view
+    // follow the rename): a read error, not a lead taken off. It fails, so the lead reads
+    // why, and keeps its lock file; it never says the lead is gone.
     rusqlite::Connection::open(&db)
         .unwrap()
-        .execute_batch("ALTER TABLE lead RENAME TO lead_away")
+        .execute_batch("DROP VIEW lead_board")
         .unwrap();
     let status = ended(&mut w.0, "the waiter");
     assert!(
@@ -5213,4 +5219,107 @@ fn the_forge_waiter_leaves_out_what_the_lead_marked_as_its_own_on_gitlab() {
             )
         )
     );
+}
+
+/// `tower lead join` runs its checks and is then refused until listening covers a joined
+/// repo, writing nothing; `tower lead leave`, `set` and `remove` act on a lead with a joined
+/// repo (joined here through the store, as the next tower's join will).
+#[test]
+fn lead_join_is_checked_and_not_switched_on_and_leave_set_and_remove_know_a_joined_repo() {
+    use control_tower::board::{MilestoneId, RepoId, RepoOf, Stage};
+    let (_dir, db) = attached_lead_board();
+    ok(&db, &["milestone", "add", "Checkout", "--goal", "g"]);
+    assert_eq!(in_repo(&db, "M2"), "R2");
+    let run = |session: Option<&str>, args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tower"));
+        command.args(args).env("TOWER_DB", &db);
+        match session {
+            Some(s) => command.env("CLAUDE_CODE_SESSION_ID", s),
+            None => command.env_remove("CLAUDE_CODE_SESSION_ID"),
+        };
+        command.output().unwrap()
+    };
+    let me = Some("sess-1");
+    let join = [
+        "lead",
+        "join",
+        "R2",
+        "--milestone",
+        "M2",
+        "--said",
+        "go ahead",
+    ];
+    assert_refused(
+        &run(me, &join[..5]),
+        "a lead joins a repo only on the owner's words: quote them with --said",
+    );
+    assert_refused(
+        &run(None, &join),
+        "CLAUDE_CODE_SESSION_ID is not set: run tower lead join from the lead's own",
+    );
+    assert_refused(
+        &run(Some("sess-9"), &join),
+        "the Claude session sess-9 is no lead's",
+    );
+    assert_refused(
+        &run(
+            me,
+            &["lead", "join", "R1", "--milestone", "M1", "--said", "go"],
+        ),
+        "R1 is the home repo of Catalogue, which leads it whole already",
+    );
+    assert_refused(
+        &run(
+            me,
+            &["lead", "join", "R2", "--milestone", "M1", "--said", "go"],
+        ),
+        "M1 is in R1, not R2",
+    );
+    // Every check passed: still refused, and nothing is written.
+    assert_refused(
+        &run(me, &join),
+        "Catalogue can join R2, but joining needs the next tower",
+    );
+    let r1 = RepoOf::Repo(RepoId(1));
+    let mut store = Store::open(&db).unwrap();
+    assert!(!store.has_lead(RepoId(2)).unwrap());
+    assert!(store.lead_repos(r1).unwrap().joined.is_empty());
+    assert_refused(
+        &run(me, &["lead", "leave", "R1"]),
+        "R1 is the home repo of Catalogue, and a lead never leaves its home repo",
+    );
+    assert_refused(
+        &run(me, &["lead", "leave", "R2"]),
+        "R2 has no lead, so nobody can leave it",
+    );
+
+    store
+        .join_lead(me, RepoId(2), &[MilestoneId(2)], Some("go ahead"))
+        .unwrap();
+    let out = run(me, &["lead", "set", "R2", "--colour", "teal"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "lead of R1, and of R2 it joined, is now Catalogue (session cat-lead, colour teal)\n"
+    );
+    assert_refused(
+        &run(me, &["lead", "remove", "R1"]),
+        "Catalogue still leads R2, which it joined: it leaves first, with tower lead leave R2",
+    );
+    assert_refused(
+        &run(me, &["lead", "leave", "R2"]),
+        "Catalogue cannot leave R2 yet: M2 is not Done",
+    );
+    let task = store.add_task(MilestoneId(2), "basket").unwrap();
+    store.set_task_stage(task, Stage::Done).unwrap();
+    store.mark_milestone_done(MilestoneId(2)).unwrap();
+    let out = run(me, &["lead", "leave", "R2"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "Catalogue left R2; the owner is told in T3, and R2 has no lead until one starts \
+         there (tower lead add R2) or joins it\n"
+    );
+    assert!(!store.has_lead(RepoId(2)).unwrap());
+    assert_eq!(store.lead(r1).unwrap().0.name, "Catalogue");
 }
