@@ -15,7 +15,8 @@ tag's date, and a new empty Unreleased goes above it.
   - A lead is one row per session and leads one or more repos: its home repo, and the
     repos it joins for a piece of work. A repo still has one lead. The board upgrades to
     schema 22, and every lead keeps its name, session, colour, read cursor, turns and open
-    "Lead not listening" episode.
+    "Lead not listening" episode. After upgrading, a running lead's waiter (the old
+    `tower lead wait`, still running) ends once with a board error, and is armed again.
   - `tower lead join <R> --milestone <M>... --said "<the owner's words>"` checks a join:
     refused without the owner's words, from a session no lead attached, for a repo that
     has any lead, and for a milestone not in that repo. It is not switched on yet: after

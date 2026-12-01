@@ -424,7 +424,9 @@ const MIGRATIONS: [&str; SCHEMA_VERSION as usize] = [
     // RULE: a lead's `home_repo` always has its `lead_repo` row (`insert_lead` writes both,
     // and no leave or removal takes the home row without the lead).
     // The migration: every lead keeps its id and everything on its row; the repo it led
-    // becomes its home repo, with its cursor on that repo's `lead_repo` row.
+    // becomes its home repo, with its cursor on that repo's `lead_repo` row. The id counter
+    // (`sqlite_sequence`) is carried over too, so the id of a lead taken off the board
+    // before the upgrade is never given to a new one.
     "
     CREATE TABLE lead_new (
         id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -443,6 +445,9 @@ const MIGRATIONS: [&str; SCHEMA_VERSION as usize] = [
             turn_error, home_repo, deaf_thread, told_thread)
         SELECT id, name, session, colour, claude_session, turns, quiet_turns, turn_error,
             repo_id, deaf_thread, told_thread FROM lead;
+    DELETE FROM sqlite_sequence WHERE name = 'lead_new';
+    INSERT INTO sqlite_sequence (name, seq)
+        SELECT 'lead_new', seq FROM sqlite_sequence WHERE name = 'lead';
     CREATE TABLE lead_repo (
         repo_id   INTEGER PRIMARY KEY REFERENCES repo(id),
         lead_id   INTEGER NOT NULL REFERENCES lead(id) ON DELETE CASCADE,
@@ -9903,7 +9908,8 @@ mod tests {
         }
         // Four repos, R3 with no lead. Leads 2, 5 and 7 (ids out of repo order) lead R4, R1
         // and R2. Two and Four are in open episodes (T4, T5) and share the owner's item T6.
-        // Cursors: One has read nothing, Two up to message 4, Four up to message 3.
+        // Cursors: One has read nothing, Two up to message 4, Four up to message 3. A lead
+        // with the highest id, 9, was taken off the board before the upgrade.
         conn.execute_batch(
             "INSERT INTO repo (path) VALUES (NULL), (NULL), (NULL), (NULL);
              INSERT INTO milestone (title, goal, repo_id) VALUES
@@ -9932,6 +9938,9 @@ mod tests {
                (2, 4, 'Four', 'four-lead', 'teal', 'sess-4', 3, 5, 7, 9, 'API Error: 529', 6),
                (5, 1, 'One', 'one-lead', 'blue', NULL, 0, NULL, NULL, 0, NULL, NULL),
                (7, 2, 'Two', 'two-lead', 'pink', 'sess-2', 4, 4, 4, 4, 'API Error: 529', 6);
+             INSERT INTO lead (id, repo_id, name, session, colour) VALUES
+               (9, 3, 'Old', 'old-lead', 'green');
+             DELETE FROM lead WHERE id = 9;
              INSERT INTO retired_lead (name) VALUES ('old-lead');
              PRAGMA user_version = 21;",
         )
@@ -10027,6 +10036,19 @@ mod tests {
                 .unwrap(),
             Some((ThreadId(5), Some(ThreadId(6))))
         );
+        // The id counter came along: a new lead gets an id above the removed lead's 9,
+        // never 8, the next after the highest id still on the board.
+        let three = RepoOf::Repo(RepoId(3));
+        store
+            .add_lead(three, "three-lead", "three-lead", None)
+            .unwrap();
+        let id: i64 = store
+            .conn
+            .query_row("SELECT lead_id FROM lead_repo WHERE repo_id = 3", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(id, 10);
     }
 
     /// Every refusal of a join, by `check_join` (what `tower lead join` runs) and by
