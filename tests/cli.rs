@@ -5237,7 +5237,7 @@ fn the_forge_waiter_leaves_out_what_the_lead_marked_as_its_own_on_gitlab() {
 fn lead_join_posts_the_owners_words_and_leave_set_and_remove_know_a_joined_repo() {
     use control_tower::board::{MilestoneId, RepoId, RepoOf, Stage};
     use control_tower::store::Joined;
-    let (_dir, db) = attached_lead_board();
+    let (dir, db) = attached_lead_board();
     ok(&db, &["milestone", "add", "Checkout", "--goal", "g"]);
     assert_eq!(in_repo(&db, "M2"), "R2");
     let run = |session: Option<&str>, args: &[&str]| {
@@ -5324,6 +5324,32 @@ fn lead_join_posts_the_owners_words_and_leave_set_and_remove_know_a_joined_repo(
         "{words}"
     );
     assert_refused(&run(me, &join), "Catalogue joined R2 already");
+    // Attach is the last thing a lead of several repos reads before it arms (#194): by
+    // whichever of its repos it attaches, it is told the waiter with no repo, never `tower
+    // lead wait R2`, which would stop the waiter of every repo. A fake claude lists it.
+    let claude = dir.path().join("claude");
+    test_exe::executable(
+        &claude,
+        "#!/bin/sh\n[ \"$1 $2\" = \"agents --json\" ] || exit 2\n\
+         echo '[{\"sessionId\":\"sess-1\",\"name\":\"cat-lead\",\"kind\":\"interactive\"}]'\n",
+    );
+    for named in ["R1", "R2"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_tower"))
+            .args(["lead", "attach", named])
+            .env("TOWER_DB", &db)
+            .env("TOWER_CLAUDE", &claude)
+            .env("CLAUDE_CODE_SESSION_ID", "sess-1")
+            .env("REX_SESSION", "session:7")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert_eq!(
+            text(&out.stdout),
+            "attached Catalogue as Claude session sess-1; posts on the boards of R1 and R2 \
+             reach it through its board waiter (tower lead wait, with no repo, which covers \
+             every repo it leads) and its Stop hook\n"
+        );
+    }
     // Only the lead leaves, from its own session.
     assert_refused(
         &run(None, &["lead", "leave", "R2"]),

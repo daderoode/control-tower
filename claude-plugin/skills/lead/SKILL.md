@@ -245,7 +245,10 @@ implement, test or review.
      `catalogue-lead` for "Catalogue Lead"; or `<repo>-lead`), then use that name;
    - another session that `claude agents --json` does not list as live (you, restarted
      under a new name, or a lead that was closed): take it over with
-     `tower lead set <R> --session "<you>"`, then the board waiter and `lead attach`;
+     `tower lead set <R> --session "<you>"`, then the board waiter and `lead attach`. If
+     its answer names another repo as the lead's home ("lead of R1, and of R2 it joined"),
+     this repo is one that lead joined, not its home: tell the owner and stop, since a
+     lead runs from its home checkout and the owner starts you again there;
    - another session that is live: that lead leads this repo; tell the owner and stop;
    - no lead yet: `tower lead add <R> --name "<lead name>" --session "<you>"`. If it
      refuses because your session already leads a repo, that repo is your home and this
@@ -361,10 +364,10 @@ implement, test or review.
    it covers: steps, gates, merge rules, releases. Where it says nothing, the default
    lifecycle (see Workers) applies. How you work (the board, threads, workers, the gate,
    @manager) is always this skill's.
-4. **The backlog:** then the repo's issues, your home repo's (a joined repo's backlog is
-   not yours to triage or pick up, see Joined repos). First write the time into the forge waiter's
-   `since` file, so the waiter later reports anything that changes while you work through
-   the backlog:
+4. **The backlog:** then the repo's issues, your home repo's (a joined repo's backlog is not
+   yours to triage or pick up, see Joined repos). First write the time into the forge
+   waiter's `since` file, so the waiter later reports anything that changes while you work
+   through the backlog:
    `date -u +%Y-%m-%dT%H:%M:%SZ > "$(git rev-parse --path-format=absolute --git-common-dir)/control-tower-forge-since"`.
    Then triage the new issues, pick up ready-for-agent work and post its order on the board
    (see The backlog). Then arm the forge waiter (see New issues and idle) and keep
@@ -449,10 +452,11 @@ implement, test or review.
 
 The repo's issues are your backlog, on its forge (`gh` for GitHub, `glab` for GitLab, run in
 the repo). That is your home repo: in a joined repo you triage nothing, pick up only the
-piece's issues and post no order (see Joined repos). Use the repo's own label names where it documents them (for example
-`docs/agents/triage-labels.md`). Read the whole issue (description and every comment) before
-you triage it or pick it up. Repo-wide work, like triage and the order, goes on threads about
-the whole repo: `T=$(tower thread new "<you>" --by "<you>" "<title>" "<opening message>")`.
+piece's issues and post no order (see Joined repos). Use the repo's own label names where it
+documents them (for example `docs/agents/triage-labels.md`). Read the whole issue
+(description and every comment) before you triage it or pick it up. Repo-wide work, like
+triage and the order, goes on threads about the whole repo:
+`T=$(tower thread new "<you>" --by "<you>" "<title>" "<opening message>")`.
 The order has one open thread, "Backlog order", reused: open it only when
 `tower repo show <R>` lists none open by that title.
 
@@ -1061,21 +1065,20 @@ this skill holds there except what this section changes.
   checkout's absolute path: write the path out, or set it in the same command
   (`C2="<checkout>" && git -C "$C2" status`), never leave it to an earlier command. A
   variable holds from one command to the next no more than a `cd` does, and with `$C2`
-  empty `git -C ""` and `cd ""` run on your home repo without a word. Read that repo's SDLC and follow it for
-  the work there, as you follow your home repo's at home. Check the folder holding `$C2`
-  is one Claude trusts before a worker starts there (Workers), and arm that repo's forge
-  waiter (below).
+  empty `git -C ""` and `cd ""` run on your home repo without a word. Read that repo's SDLC
+  and follow it for the work there, as you follow your home repo's at home. Check the folder
+  holding `$C2` is one Claude trusts before a worker starts there (Workers), and arm that
+  repo's forge waiter (below).
 - **You work the piece, nothing else.** The piece's milestones are the only milestones of
   `<R2>` you work, and its tasks go under them, never standalone in `<R2>`. On its forge
   you may file, label and pick up issues linked to those milestones or found while working
   them. You do not triage or pick up the rest of its backlog, and you open no Backlog
   order thread there.
 - **A post or flag outside the piece is the owner's, once.** `tower lead unread` and the
-  Stop hook mark it at the end of its line: "(outside your piece: pass it to the owner
-  once, do not work it)". Pass it on with one post on its own thread that mentions
-  `@manager`, saying what it is and that it is outside your piece, and name it in your
-  next state message in the owner's pane. Then leave it: no worker, no task, no second
-  post.
+  Stop hook mark it at the end of its line: "(outside your piece: pass it to the owner once,
+  do not work it)". Pass it on with one post on that post's thread that mentions `@manager`,
+  saying what it is and that it is outside your piece, and name it in your next state
+  message in the owner's pane. Then leave it: no worker, no task, no second post.
 - **Merges and releases follow that repo's own grant.** Before a merge to its default
   branch or a release there, name `<R2>` and quote the grant from its SDLC or standing
   context, as Finishing and Releases say. Your home repo's grant is no grant there; with

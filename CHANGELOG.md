@@ -69,7 +69,8 @@ tag's date, and a new empty Unreleased goes above it.
   lead wait R1`, as before (#194).
 - `tower lead leave` does not count a piece milestone with no tasks as not Done: it has
   nothing open and cannot be marked Done, so a piece cut short before its first task can
-  be left (#194).
+  be left, and the leave's post to the owner says which of the piece's milestones are done
+  and which had no tasks (#194).
 
 ### Fixed
 

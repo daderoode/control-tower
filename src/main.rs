@@ -1791,7 +1791,7 @@ mod tests {
              order thread there.",
             // The mark as tower prints it, and what the lead does with such a post.
             mark.as_str(),
-            "Pass it on with one post on its own thread that mentions `@manager`",
+            "Pass it on with one post on that post's thread that mentions `@manager`",
             "name `<R2>` and quote the grant from its SDLC or standing context",
             "Your home repo's grant is no grant there",
             "`gh issue view 12 -R <owner>/<repo>`",

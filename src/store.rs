@@ -4713,14 +4713,35 @@ impl Store {
         if !in_the_way.is_empty() {
             bail!("{name} cannot leave {repo} yet: {}", in_the_way.join("; "));
         }
-        let of = if piece.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", listed(&piece))
+        // Nothing is in the way, so each piece milestone is Done or never had a task: the
+        // owner is told which, never that an empty one "is done".
+        let empty: Vec<MilestoneId> = ids(
+            "SELECT p.milestone_id FROM lead_piece p WHERE p.repo_id = ?1 \
+             AND NOT EXISTS (SELECT 1 FROM task k \
+                 WHERE k.milestone_id = p.milestone_id AND k.parent_id IS NULL) \
+             ORDER BY p.milestone_id",
+            params![repo.0],
+        )
+        .context(cannot_write.clone())?
+        .into_iter()
+        .map(MilestoneId)
+        .collect();
+        let done: Vec<MilestoneId> = (piece.iter().copied())
+            .filter(|m| !empty.contains(m))
+            .collect();
+        let of = match (done.is_empty(), empty.is_empty()) {
+            (true, true) => " is done".to_string(),
+            (false, true) => format!(" ({}) is done", listed(&done)),
+            (true, false) => format!(" ({}) had no tasks", listed(&empty)),
+            (false, false) => format!(
+                " ({}) is done, and {} had no tasks",
+                listed(&done),
+                listed(&empty)
+            ),
         };
         let text = format!(
-            "{OWNER_HANDLE} {name} left {repo}: its piece there{of} is done. {repo} has no \
-             lead until one starts there or joins it."
+            "{OWNER_HANDLE} {name} left {repo}: its piece there{of}. {repo} has no lead until \
+             one starts there or joins it."
         );
         let text = check_message("message", &text)?;
         // Opened while the repo still has its lead, and so its board.
@@ -10573,12 +10594,10 @@ mod tests {
         assert_eq!(got, want);
     }
 
-    /// Every refusal of a leave, each naming what is in the way, and a clean leave: the
-    /// owner is told on that repo's board, the join goes with its cursor and piece, and the
-    /// lead keeps its name and its home repo.
     /// Spec 3b, Leaving (#194's QA): a piece milestone with no tasks has nothing open and
     /// cannot be marked Done, so it is not in the way of a leave; one with a task is, until
-    /// the task is Done and the lead marks it.
+    /// the task is Done and the lead marks it. The leave's post tells the owner which
+    /// milestones are done and which had no tasks, never that an empty one is done.
     #[test]
     fn a_piece_milestone_with_no_tasks_is_not_in_the_way_of_a_leave() {
         let (_dir, path) = temp_board();
@@ -10601,10 +10620,38 @@ mod tests {
         // An empty milestone cannot be marked, which is why it must not be asked for.
         assert!(store.mark_milestone_done(MilestoneId(3)).is_err());
         store.mark_milestone_done(MilestoneId(2)).unwrap();
-        store.leave_lead(Some("sess-home"), RepoId(2)).unwrap();
+        let said = |store: &Store, thread: ThreadId| -> String {
+            store
+                .conn
+                .query_row(
+                    "SELECT text FROM message WHERE thread_id = ?1",
+                    params![thread.0],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let (_, told) = store.leave_lead(Some("sess-home"), RepoId(2)).unwrap();
         assert!(!store.has_lead(RepoId(2)).unwrap());
+        assert_eq!(
+            said(&store, told),
+            "@manager home-lead left R2: its piece there (M2) is done, and M3 had no tasks. \
+             R2 has no lead until one starts there or joins it."
+        );
+        // A piece cut short before any task: nothing of it is called done.
+        store
+            .join_lead(Some("sess-home"), RepoId(2), &[MilestoneId(3)], Some("go"))
+            .unwrap();
+        let (_, told) = store.leave_lead(Some("sess-home"), RepoId(2)).unwrap();
+        assert_eq!(
+            said(&store, told),
+            "@manager home-lead left R2: its piece there (M3) had no tasks. R2 has no lead \
+             until one starts there or joins it."
+        );
     }
 
+    /// Every refusal of a leave, each naming what is in the way, and a clean leave: the
+    /// owner is told on that repo's board, the join goes with its cursor and piece, and the
+    /// lead keeps its name and its home repo.
     #[test]
     fn a_leave_is_refused_while_anything_of_the_piece_is_open_and_then_tells_the_owner() {
         let (_dir, path) = temp_board();
