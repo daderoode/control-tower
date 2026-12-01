@@ -308,7 +308,9 @@ fn registers_leads_and_refuses_a_second_lead_either_way() {
     }
 
     // A milestone in no repo has no lead to register; a lead already on a repo is refused
-    // on a new one, by name or by session.
+    // on a new one. Its session, with a new name or its own, is a lead asking for a second
+    // repo, so it is told to join; its name from a new session is only another lead's name,
+    // and names no join (#192).
     assert!(
         tower(&db, &["milestone", "add", "Third", "--goal", "g"])
             .status
@@ -317,17 +319,23 @@ fn registers_leads_and_refuses_a_second_lead_either_way() {
     let out = tower(&db, &["lead", "add", "M3", "--name", "x", "--session", "y"]);
     assert_refused(&out, "M3 is in no repo yet; set its repo first");
     let r3 = in_repo(&db, "M3");
-    for (name, session) in [("Catalogue-Lead", "new"), ("New-Lead", "cat-lead")] {
+    let join = format!(
+        "a lead that leads a repo joins another, on the owner's words: tower lead join {r3}"
+    );
+    for (name, session, message) in [
+        (
+            "Catalogue-Lead",
+            "new",
+            "Catalogue-Lead already leads R1; a name and a session are one lead's",
+        ),
+        ("New-Lead", "cat-lead", join.as_str()),
+        ("Catalogue-Lead", "cat-lead", join.as_str()),
+    ] {
         let out = tower(
             &db,
             &["lead", "add", &r3, "--name", name, "--session", session],
         );
-        assert_refused(
-            &out,
-            &format!(
-                "a lead that leads a repo joins another, on the owner's words: tower lead join {r3}"
-            ),
-        );
+        assert_refused(&out, message);
     }
     let board = Store::open(&db).unwrap().load().unwrap();
     assert_eq!(board.milestones[2].lead, None);
