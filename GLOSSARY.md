@@ -8,10 +8,33 @@ terms; where two words are easy to mix up, the entry says which is which.
 - **Owner**: the person running the teams. Adds items,
   starts leads, follows the board. Posts as `manager`, only from the dashboard (the CLI
   refuses it); `@manager` is the owner's handle.
-- **Lead**: the agent that runs one dev team. One lead, one repo: it registers on the repo
-  (`tower lead add R2`, or a milestone of it) and leads every milestone and standalone task
-  in it. Splits milestones into tasks, assigns tasks to workers, moves tasks between stages
-  and sets each milestone's Done mark. Coordinates and never does the work itself.
+- **Lead**: the agent that runs one dev team. A repo has one lead; a lead may lead several
+  repos. It registers on its home repo (`tower lead add R1`, or a milestone of it) and leads
+  every milestone and standalone task in it; in a joined repo it works only the piece's
+  milestones. Splits milestones into tasks, assigns tasks to workers, moves tasks between
+  stages and sets each milestone's Done mark. Coordinates and never does the work itself.
+- **Home repo**: the repo a lead started on. The lead's name comes from it
+  (`<home repo>-lead`), its one not-listening item sits on its board, and the lead cannot
+  leave it. Not a joined repo.
+- **Joined repo**: a repo a lead is added to for a piece of work, beside its home repo.
+  There the lead works only the piece's milestones, and issues linked to them or found
+  while working them: no triage or pickup of the rest of the backlog, and no Backlog order
+  thread. A post or flag there outside the piece goes to the owner once and is not worked.
+- **Piece**: a piece of work that touches more than one repo, led in each by the same lead.
+  In a joined repo it is the milestones the join names, stored on the join: the only
+  milestones of that repo the lead works. The home repo is led whole, so a piece has no
+  record there.
+- **Join**: a lead becoming the lead of another repo for a piece, with
+  `tower lead join R2 --milestone M4 --said "<the owner's words>"`. The owner names the
+  repo: the command is refused without the quote, posts it on that repo's board, and is
+  refused while the repo has any lead. `tower lead add` is not a join: it is refused for
+  a session that already leads a repo.
+- **Leave**: a lead giving up a joined repo, with `tower lead leave R2`. Refused while any
+  of the piece's milestones is not Done, any of its tasks is assigned, any post there is
+  one the lead has not read or any thread on the piece is open, and for the home repo. The
+  lead keeps its name, and the board posts the leave to the owner on that repo's board. The
+  join goes with its cursor and lock, and the repo has no lead until one starts there or
+  joins it.
 - **Worker**: an agent on a lead's team (implementer, tester, reviewer), a visible session
   its lead starts with `tower worker start`, as a tab, or a pane in one: in the lead's Rex
   session when the lead runs in Rex, else in Ghostty. Posts progress and can set its own
@@ -164,14 +187,15 @@ terms; where two words are easy to mix up, the entry says which is which.
   contents (every thread, an open one's last six messages and a resolved one's last two;
   the dashboard runs in a Rex tab, brought into view by its keys: its tab and its popup);
   the repo and milestone details show their board's summary, the task detail its THREAD.
-- **Board waiter**: `tower lead wait R2`, run by the lead as a background Bash command:
-  it ends when a post on its board is unread, and its end wakes the lead, which
-  reads them with `tower lead unread R2` (one line per post it has not been told of:
+- **Board waiter**: `tower lead wait`, run by the lead as a background Bash command: with
+  no repo it covers every repo the lead leads (`tower lead wait R2` waits on one). It ends
+  when a post on one of its boards is unread, and its end wakes the lead, which
+  reads them with `tower lead unread` (one line per post it has not been told of:
   thread, task, author, first words) and arms it again. It tells nothing itself. With the
   lead's **Stop hook** (`tower lead hook`, from the control-tower plugin) it is how posts
-  reach a lead; `unread` and the hook move the lead's one cursor on the board. A lead whose
+  reach a lead; `unread` and the hook move the lead's read cursor on each board. A lead whose
   session is gone, or finished a turn, with no waiter running is **not listening**: one
-  awareness item.
+  awareness item per lead, on its home repo's board, naming its repos.
 - **Full board**: a repo's whole message board, opened from a thread or with `b`: the
   channel list of its threads and the selected thread's whole conversation, with the
   composer under it.
@@ -182,7 +206,7 @@ terms; where two words are easy to mix up, the entry says which is which.
   title: a task of the repo (never a subtask), a milestone of the repo, or the whole repo;
   selecting the task shows its threads.
 - **Repo-wide thread**: a thread about the whole repo, linked to no task or milestone (for
-  example triage), opened on a lead's board by its session name (`tower thread new
+  example triage), opened on a lead's home board by its session name (`tower thread new
   cat-lead ...`). Who started it is the
   author of its opening message; its replies are every message but that one; its age is
   its latest message's.
