@@ -210,6 +210,12 @@ pub const MAX_MESSAGE_CHARS: usize = 4000;
 /// hidden whitespace character before the text (a form feed from a pager) goes too, as it
 /// always did, since the board can store none.
 pub fn check_message(what: &str, value: &str) -> Result<String> {
+    check_message_upto(what, value, MAX_MESSAGE_CHARS)
+}
+
+/// `check_message` with `most` characters as the limit: for text that is quoted in a
+/// message, whose caller says how much room the message leaves it (a join's owner's words).
+pub(crate) fn check_message_upto(what: &str, value: &str, most: usize) -> Result<String> {
     let normal = value
         .replace("\r\n", "\n")
         .replace('\r', "\n")
@@ -221,7 +227,7 @@ pub fn check_message(what: &str, value: &str) -> Result<String> {
     let start = (normal[..lead].char_indices())
         .rfind(|(_, c)| hidden(c))
         .map_or(0, |(at, c)| at + c.len_utf8());
-    check_lines(what, normal[start..].trim_end(), MAX_MESSAGE_CHARS)
+    check_lines(what, normal[start..].trim_end(), most)
 }
 
 /// Checks text already cut as it is stored, its line ends plain: not empty, no hidden

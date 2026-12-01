@@ -116,9 +116,11 @@ Each repo has one lead. `tower lead add` registers a lead on its home repo, wher
 every milestone: it refuses a second lead on a repo, a session that is any task's assignee,
 naming the tasks (a lead is never a task's assignee, so unassign them first with `tower
 task unassign N`, as `tower task set --assignee` refuses a lead's session), and a lead name
-or session that already leads a repo, naming `tower lead join`: a lead that leads a repo
-joins another, it is never added to it. The lead commands take the repo (`R1`) or one of
-its milestones (`M1`); `join` and `leave` take the repo.
+or session that already leads a repo. For a session that leads a repo it names `tower lead
+join`: a lead that leads a repo joins another, it is never added to it. A taken name from
+another session is only another lead's name. The lead commands take the repo (`R1`) or one
+of its milestones (`M1`); `join` and `leave` take the repo, and `wait` and `unread` take one
+or none (every repo the lead leads).
 `--name` is what the dashboard shows; `--session` is the Claude session name workers
 message the lead by. Both are one line, up to 200 characters, that a post can mention
 whole: ASCII letters, digits, `-` and `_`, ending in a letter or digit. A mention stops at a
@@ -152,21 +154,25 @@ touches more than its home repo. The lead runs it from its own Claude session, w
 who is joining. It is refused without the owner's words (`--said`), from a session no lead
 attached, for a repo that has any lead (to hand a repo over, stop its lead and take it off
 with `tower lead remove` first), without a milestone, and for a milestone that is not in
-that repo. A join posts the owner's words on that repo's board, in a "Lead joined" thread,
+that repo, and for words too long for the post that quotes them (it says how much room
+there is). A join posts the owner's words on that repo's board, in a "Lead joined" thread,
 and records the piece: the milestones named, the only ones of that repo the lead works.
-In this version it is not switched on yet: after its checks it is refused with "joining
-needs the next tower", and writes nothing, until `tower lead wait` covers a joined repo.
+The lead's board waiter with no repo (`tower lead wait`) takes the joined repo's lock at
+its next look, and the join waits up to 3 seconds for it and says so: "its board waiter
+covers R2 now, with no re-arm". With no such waiter running it says to arm one.
 
     tower lead leave R2
 
-`tower lead leave` gives a joined repo up once the piece there is finished. It is refused
-for the lead's home repo, and while anything is in the way, naming each: a piece milestone
+`tower lead leave` gives a joined repo up once the piece there is finished. The lead runs
+it from its own Claude session, as it does a join: any other session is refused. It is
+refused for the lead's home repo, and while anything is in the way, naming each: a piece milestone
 not Done, a piece task with an assignee, a post on that repo's board the lead has not read
 (`tower lead unread R2`), an open thread about a piece milestone or one of its tasks, as in
 "checkout-lead cannot leave R2 yet: M4 is not Done; #7 is assigned to dev-7-cart". The
 board then posts the leave to you on that repo's board, in a "Lead left" thread, and the
-join goes with its read cursor, its piece and its lock file. The lead keeps its name and
-its home repo, and R2 has no lead until one starts there or joins it.
+join goes with its read cursor, its piece and its lock file (the lead's waiter lets go of
+it at its next look). The lead keeps its name and its home repo, and R2 has no lead until
+one starts there or joins it.
 
     tower lead remove R5
 
@@ -952,15 +958,51 @@ board, in `tower thread show` and on the dashboard:
   waiter only when the skill says to. It signals only a process whose argv0's file name is
   `tower` and whose arguments are exactly `lead wait <repo>`, or `lead stream <repo>` (an
   older form of the waiter), for this
-  repo on this board (`ps`); a lock held by anything else is left alone and the new one
-  refuses to start. One asked to stop (SIGTERM, SIGINT, SIGHUP) ends cleanly and empties its
+  repo on this board (`ps`), or exactly `lead wait`, a waiter of every repo its lead leads;
+  a lock held by anything else is left alone and the new one refuses to start. One asked to stop (SIGTERM, SIGINT, SIGHUP) ends cleanly and empties its
   lock file, so it leaves no process id behind.
+- **A lead of several repos** (its home repo and the repos it joined) listens once, for
+  all of them:
+  - `tower lead wait` with no repo is one waiter holding the lock of every repo the lead
+    leads. It is run from the lead's own attached Claude session, which says whose it is
+    (attach first: `tower lead attach R1`). It reads the lead's repos afresh on every look,
+    so a join or a leave needs no re-arm: it takes a joined repo's lock, and lets go of the
+    lock of a repo the lead left. It ends on a post on any of those boards, naming each
+    board with posts: "control-tower: 3 unread posts on the boards of R1 and R3: read them
+    with tower lead unread, then arm this waiter again." `tower lead wait R2` still waits on
+    one board alone. Newest wins across both forms: a waiter of one repo stops a waiter of
+    every repo that holds its lock, which then lets go of them all.
+  - `tower lead unread` with no repo reads every board, home first, and every line names
+    its board: `[R2 T3 #12] dev-2: plan: ...`. A post or flag on a joined repo outside the
+    piece (a thread about the whole repo, another milestone or a standalone task) is marked
+    at the end of its line: "(outside your piece: pass it to the owner once, do not work
+    it)". `tower lead unread R2` and the Stop hook name the board and mark it too. It then
+    says that the waiter runs, or which repos have none.
+  - The Stop hook holds a turn for unread posts on any of the lead's repos, and names each
+    board with posts. With a waiter missing on some of its repos it names those.
+  - Listening is judged per lead: the lead listens while a waiter holds the lock of every
+    repo it leads. A turn that ends otherwise is counted, and a waiter for one repo of
+    several never marks the lead as armed by itself.
+  - The watch raises one "Lead not listening" item per lead, in a thread on its home board,
+    naming its repos and which have no waiter. A join or a leave while it is open adds one
+    plain line to that thread ("checkout-lead joined R3: it now leads R1, R2 and R3") and
+    raises no other item.
+  - When its session starts, resumes, is cleared or compacts, the lead is told its home
+    repo, each joined repo with its piece's milestones, and the rules of a joined repo;
+    after a compaction its board is listed per repo, a joined repo for its piece only,
+    with the unread total on its own line after them, by board.
+  - Delivery treats it as one recipient: a post on any board it leads that names it is
+    sent to no one and draws no reply, and a post on another lead's board that names it
+    gets the one reply naming its home board.
+  A lead of one repo is told the commands with its repo, as before.
 - **The Stop hook:** the control-tower Claude Code plugin runs `tower lead hook` when a
   session ends its turn. For the session a lead attached (`tower lead attach <R>`, run from
   the lead's own Bash: it reads `CLAUDE_CODE_SESSION_ID`, and refuses unless
   `claude agents --json`, or `TOWER_CLAUDE`, lists that session under the session name the
   lead registered, ignoring case), with posts unread, it blocks the end of the turn and
-  names them, which counts as telling them, so it holds once per batch. It says so too when
+  names them, which counts as telling them, so it holds once per batch. It names 50 at
+  most: the rest are counted ("and 3 more, still unread") and stay unread, so `tower lead
+  unread` lists them. It says so too when
   no waiter of the lead's is running, with how to arm one. A stop of that session that ends
   its turn with no waiter running is counted, for the watch's lead check ("Lead not
   listening"). A turn that ends on an API error (a rate limit, an overload, the output
