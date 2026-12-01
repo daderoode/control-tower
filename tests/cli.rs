@@ -4897,12 +4897,13 @@ fn a_waiter_that_cannot_read_the_board_fails_and_never_says_its_lead_is_gone() {
         );
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    // The board can no longer be read as the waiter reads it (its leads table gone): a
-    // read error, not a lead taken off. It fails, so the lead reads why, and keeps its
-    // lock file; it never says the lead is gone.
+    // The board can no longer be read as the waiter reads it (the view it reads a repo's
+    // lead through is gone; renaming the leads table would not do, as SQLite makes the view
+    // follow the rename): a read error, not a lead taken off. It fails, so the lead reads
+    // why, and keeps its lock file; it never says the lead is gone.
     rusqlite::Connection::open(&db)
         .unwrap()
-        .execute_batch("ALTER TABLE lead RENAME TO lead_away")
+        .execute_batch("DROP VIEW lead_board")
         .unwrap();
     let status = ended(&mut w.0, "the waiter");
     assert!(
