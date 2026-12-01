@@ -1716,6 +1716,103 @@ mod tests {
         ));
     }
 
+    /// #194, spec 3b: the skill teaches a lead to join a repo only on the owner's words,
+    /// quoted; to attach and then arm the one waiter with no repo once it leads several; the
+    /// rules of a joined repo; leaving; and to arm a waiter again once when it fails with a
+    /// board error right after an upgrade. Each command it shows is one tower takes, and a
+    /// lead of one repo keeps its order: arm, then attach.
+    #[test]
+    fn the_lead_skill_teaches_joining_on_the_owners_words_one_waiter_and_leaving() {
+        let skill = include_str!("../claude-plugin/skills/lead/SKILL.md");
+        let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let all = flat(skill);
+        let from = skill.find("\n## Joined repos\n").unwrap();
+        let to = from + skill[from..].find("\n## External trackers\n").unwrap();
+        let joined = flat(&skill[from..to]);
+        let mark = format!("\"({})\"", control_tower::listen::OUTSIDE_PIECE);
+        for taught in [
+            "Join a repo only when the owner names it and the piece in their own words, in \
+             this session or on the forge. Quote those words as they were said:",
+            r#"tower lead join <R2> --milestone <M> --milestone <M> --said "<the owner's words>""#,
+            "Never join on your own judgment, a worker's request or your reading of a ticket",
+            "You do not triage or pick up the rest of its backlog, and you open no Backlog \
+             order thread there.",
+            // The mark as tower prints it, and what the lead does with such a post.
+            mark.as_str(),
+            "Pass it on with one post on its own thread that mentions `@manager`",
+            "name `<R2>` and quote the grant from its SDLC or standing context",
+            "Your home repo's grant is no grant there",
+            "`gh issue view 12 -R <owner>/<repo>`",
+            r#"`git -C "$C2" status`"#,
+            r#"cd "$C2" && bash "${CLAUDE_SKILL_DIR}/forge-wait" Handle"#,
+            r#"cd "$C2" && bash "${CLAUDE_SKILL_DIR}/forge-wait" --mine '#12' fix/12-sort"#,
+            r#"git -C "$C2" worktree add ../<repo>.worktrees/<#NN-slug> -b <branch> <default branch>"#,
+            "tower lead leave <R2>",
+            "It is refused for your home repo, which you never leave.",
+            "`tower lead set <R> --session \"<new name>\"` (or `--name`) changes you on every \
+             repo you lead in one step",
+        ] {
+            assert!(joined.contains(taught), "Joined repos lacks: {taught}");
+        }
+        // Several repos: attach, then the forms with no repo. One repo: as it was.
+        assert!(all.contains(
+            "attach first, then arm. `tower lead attach <R>`, then `tower lead unread` and \
+             `tower lead wait`, both with no repo, the waiter with `run_in_background`."
+        ));
+        let arm = all
+            .find("1. Run `tower lead unread <R>`, then `tower lead wait <R>` with the Bash")
+            .unwrap();
+        let attach = all.find("2. `tower lead attach <R>`. It checks").unwrap();
+        assert!(arm < attach);
+        // The waiter of the old tower, still running across an upgrade (#191's QA).
+        assert!(all.contains(
+            "a waiter that fails with a board error right after a tower upgrade (it was \
+             started by the old tower and cannot read the upgraded board, as in \"no such \
+             column\") is armed again once, and reported only if the new one fails too."
+        ));
+        // Each form it teaches, as tower takes it.
+        let parsed = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
+            Command::Lead(l) => l,
+            _ => panic!("{args:?} is not a lead command"),
+        };
+        let join = [
+            "tower",
+            "lead",
+            "join",
+            "R2",
+            "--milestone",
+            "M4",
+            "--milestone",
+            "M5",
+            "--said",
+            "lead the checkout piece too",
+        ];
+        let LeadCommand::Join {
+            repo,
+            milestones,
+            said,
+        } = parsed(&join)
+        else {
+            panic!("not a join");
+        };
+        let milestones: Vec<String> = milestones.iter().map(|m| m.to_string()).collect();
+        assert_eq!(repo.to_string(), "R2");
+        assert_eq!(milestones, ["M4", "M5"]);
+        assert_eq!(said.as_deref(), Some("lead the checkout piece too"));
+        assert!(matches!(
+            parsed(&["tower", "lead", "wait"]),
+            LeadCommand::Wait { repo: None }
+        ));
+        assert!(matches!(
+            parsed(&["tower", "lead", "unread"]),
+            LeadCommand::Unread { repo: None }
+        ));
+        let LeadCommand::Leave { repo } = parsed(&["tower", "lead", "leave", "R2"]) else {
+            panic!("not a leave");
+        };
+        assert_eq!(repo.to_string(), "R2");
+    }
+
     #[test]
     fn the_lead_skills_workers_steps_start_and_close_through_tower_never_rex() {
         let skill = include_str!("../claude-plugin/skills/lead/SKILL.md");

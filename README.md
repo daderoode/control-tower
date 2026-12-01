@@ -60,6 +60,13 @@ The owner starts work without typing `tower`, in either of two ways:
 - **From a session in progress:** `/control-tower:lead <the goal in words>` creates the
   milestone from those words and the conversation, then leads it; `/control-tower:lead M3`
   takes over M3. A session with no name is told which `/rename` to type.
+- **A piece of work across repos:** tell the lead, in its own session, which other repo
+  the work touches and what it is to do there, as in "lead the checkout piece in the
+  payments repo too". The lead joins that repo on those words, quoted on that repo's board
+  (`tower lead join`, below), and works only that piece there. It never joins a repo by
+  itself, and never one that has a lead: to hand a repo over, stop its lead and take it
+  off with `tower lead remove` first. When the piece is finished the lead leaves the repo
+  and the board tells you.
 
 The commands underneath, which leads and scripts use:
 
@@ -173,6 +180,28 @@ board then posts the leave to you on that repo's board, in a "Lead left" thread,
 join goes with its read cursor, its piece and its lock file (the lead's waiter lets go of
 it at its next look). The lead keeps its name and its home repo, and R2 has no lead until
 one starts there or joins it.
+
+What a lead does in a repo it joined is the lead skill's (its Joined repos section):
+
+- It joins only on your words, quoted with `--said`, never on its own judgment; when the
+  work needs another repo and you have not said so, it asks.
+- It works the piece's milestones only. It may file, label and pick up issues linked to
+  them or found while working them; it does not triage or pick up the rest of that repo's
+  backlog, and opens no Backlog order thread there.
+- A post or flag there outside the piece, which `tower lead unread` marks, it passes to
+  you once, with one post on that thread that mentions you, and does not work.
+- A merge or a release there follows that repo's own grant (its SDLC or standing
+  context), which the lead names and quotes first; its home repo's grant does not carry.
+- Its commands name their repo (`gh -R`, `git -C`), since it runs on its home checkout.
+  It keeps one forge waiter per joined repo, armed from that repo's main checkout, and
+  marks what it did there with `forge-wait --mine` from that checkout too. That repo's
+  workers get their worktrees from its main checkout and still open under the lead.
+- It attaches first (`tower lead attach`) and then arms the one board waiter with no repo
+  (`tower lead wait`), which covers every repo it leads (How posts reach a lead).
+- It leaves once the piece is finished, clearing what `tower lead leave` names, and stops
+  that repo's forge waiter.
+- A takeover is one step for all its repos: `tower lead set --session` from the new
+  session, which then attaches and finishes or leaves the piece.
 
     tower lead remove R5
 
@@ -935,7 +964,11 @@ board, in `tower thread show` and on the dashboard:
   a turn counted just before it held the lock never raises "Lead not listening". A
   waiter whose repo is removed (`tower repo remove`) deletes its lock file, prints a line
   saying not to arm it again and ends; one stopped by a newer one (below) says so and ends.
-  Every end is exit 0.
+  Every end is exit 0. A waiter that fails instead (a non-zero exit) is read, not armed
+  again, with one exception the lead skill teaches: a waiter started by the old tower that
+  is still running across an upgrade can fail once with a board error, as in "no such
+  column: repo_id" after the upgrade to 0.10.0; the lead arms it again once, and reports
+  it only if the new one fails too.
 - **Reading:** `tower lead unread <R>` prints one line per post the lead has not been told
   of, as `[T3 #12] dev-2: plan: read the bookmarks spec...`: the thread, its task, the
   author and the post's first 80 characters on one line, never the whole post, and counts
@@ -965,7 +998,9 @@ board, in `tower thread show` and on the dashboard:
   all of them:
   - `tower lead wait` with no repo is one waiter holding the lock of every repo the lead
     leads. It is run from the lead's own attached Claude session, which says whose it is
-    (attach first: `tower lead attach R1`). It reads the lead's repos afresh on every look,
+    (attach first: `tower lead attach R1`; the lead skill has a lead of several repos
+    attach and then arm, where a lead of one repo arms `tower lead wait R1` and then
+    attaches). It reads the lead's repos afresh on every look,
     so a join or a leave needs no re-arm: it takes a joined repo's lock, and lets go of the
     lock of a repo the lead left. It ends on a post on any of those boards, naming each
     board with posts: "control-tower: 3 unread posts on the boards of R1 and R3: read them

@@ -9,7 +9,8 @@ disable-model-invocation: true
 
 The repo: $ARGUMENTS
 
-In the commands, `<R>` is your repo's id, `<M>` a milestone id, `<you>` your own Claude
+In the commands, `<R>` is your repo's id (`<R2>` a repo you joined, see Joined repos),
+`<M>` a milestone id, `<you>` your own Claude
 session name (quote it: a lead from before names had to be mentionable may have one with
 spaces), `N` a task id, `T` a thread id, `<name>` a
 worker's name (its Claude session name, set with `claude -n <name>`) and `#I` an issue on
@@ -22,6 +23,10 @@ the repo's forge.
   decisions on the owner's behalf; you make sure no worker is blocked and the work gets
   completed; you coordinate with the owner and within the team. You are the only session that
   writes to the owner about this repo.
+- This repo is your home repo, and you lead it whole. For a piece of work that touches
+  another repo you may come to lead that one too, as a joined repo, only on the owner's
+  words and only for the piece (see Joined repos). You are then the only session that
+  writes to the owner about every repo you lead.
 - On the board you turn a milestone's tickets into tasks, assign tasks to workers, move
   tasks between stages and mark milestones Done.
 - You coordinate and never do the work yourself: you never implement, test or review; the
@@ -39,6 +44,9 @@ the repo's forge.
   | Releases | With the owner's permission for that repo (its SDLC or standing context), quoted first (see Releases), cut the release yourself; otherwise propose one | The go, unless given to you |
   | Spec and tickets | For a new goal or milestone, ask the owner to run `/to-spec` and `/to-tickets` (never run them yourself); open the spec for the owner (see Starting, step 7). A ready-for-agent issue is a ticket in its own right | Runs them; signs off the spec and the tickets before building |
   | UI | Build only to a signed-off design (see Finishing) | Signs off the design before it is built; approves the change's new and changed snapshots in its PR before it merges |
+
+  The Triage, Picking up work and Order rows are your home repo's. In a joined repo you
+  work the piece only (see Joined repos).
 
 ## Principles
 
@@ -239,7 +247,10 @@ implement, test or review.
      under a new name, or a lead that was closed): take it over with
      `tower lead set <R> --session "<you>"`, then the board waiter and `lead attach`;
    - another session that is live: that lead leads this repo; tell the owner and stop;
-   - no lead yet: `tower lead add <R> --name "<lead name>" --session "<you>"`.
+   - no lead yet: `tower lead add <R> --name "<lead name>" --session "<you>"`. If it
+     refuses because your session already leads a repo, that repo is your home and this
+     one is not: a lead that leads a repo is never added to another, it joins it, and only
+     on the owner's words (see Joined repos).
 
    If `tower lead add` refuses the name as taken, add the repo id in lowercase
    (`catalogue-lead-r4`; a lead is per repo, so the repo id tells two same-named repos'
@@ -270,6 +281,20 @@ implement, test or review.
       board does not see them: raise that with the owner as a `question:` post to
       `@manager` before you start any.
 
+   **Once you lead more than one repo** (after a join, and at every restart while you
+   still lead a joined repo), one waiter covers them all, and the order turns round:
+   attach first, then arm. `tower lead attach <R>`, then `tower lead unread` and
+   `tower lead wait`, both with no repo, the waiter with `run_in_background`. The forms
+   with no repo are yours alone: they are run from your own attached Claude session, which
+   says whose they are, and refused from any other. `tower lead unread` reads every board,
+   your home repo's first, each line naming its board (`[R2 T3 #12] dev-12-ui: <first
+   words>`), and then says whether your waiter runs or which repos have none.
+   `tower lead wait` holds the lock of every repo you lead and reads that set afresh on
+   every look, so a join or a leave needs no re-arm. From then on, wherever these steps
+   say `tower lead unread <R>` or `tower lead wait <R>`, run the form with no repo. Never
+   arm `tower lead wait <R2>` beside it: the newest waiter wins each lock, so it stops the
+   waiter of every repo and leaves you listening to one board.
+
    Each time your waiter ends (its notice: the background command completed), in that
    same turn: run `tower lead unread <R>`, handle what it prints, then arm `tower lead wait
    <R>` again with `run_in_background`, unless `unread` says a waiter is already running,
@@ -278,7 +303,10 @@ implement, test or review.
    code 0 you need not read it: `unread` is the read, and a post that lands meanwhile is
    never lost (the next waiter ends at once). If the notice reports a non-zero exit code,
    the waiter failed: read its output file (its path is in the notice) instead of arming
-   it again, and say why on the board if you cannot fix it. Do not report the re-arm in
+   it again, and say why on the board if you cannot fix it. One failure is expected: a
+   waiter that fails with a board error right after a tower upgrade (it was started by
+   the old tower and cannot read the upgraded board, as in "no such column") is armed
+   again once, and reported only if the new one fails too. Do not report the re-arm in
    words, and when nothing it brought changes anything for the owner, end the turn with no
    text (principle 12). When your session restarts, resumes, clears, compacts or forks
    under your registered name, the control-tower plugin's SessionStart hook attaches it
@@ -287,7 +315,9 @@ implement, test or review.
    owner to run this skill again (`/control-tower:lead <R>`): only the owner starts it.
    After a compaction it names what to re-read (this skill's Who you are table and
    Principles, the repo's SDLC, the standing context, your memory) and your board's state:
-   re-read them before you go on.
+   re-read them before you go on. When you lead joined repos it also names your home
+   repo, each joined repo with its piece's milestones and the rules of a joined repo, and
+   its commands are the ones with no repo.
    If your turn would end with posts unread (no waiter
    was running, or a post landed as you finished), the Stop hook holds it and names them;
    read and answer them, and arm the waiter if it says it is not running. If you end a turn
@@ -330,7 +360,8 @@ implement, test or review.
    it covers: steps, gates, merge rules, releases. Where it says nothing, the default
    lifecycle (see Workers) applies. How you work (the board, threads, workers, the gate,
    @manager) is always this skill's.
-4. **The backlog:** then the repo's issues. First write the time into the forge waiter's
+4. **The backlog:** then the repo's issues, your home repo's (a joined repo's backlog is
+   not yours to triage or pick up, see Joined repos). First write the time into the forge waiter's
    `since` file, so the waiter later reports anything that changes while you work through
    the backlog:
    `date -u +%Y-%m-%dT%H:%M:%SZ > "$(git rev-parse --path-format=absolute --git-common-dir)/control-tower-forge-since"`.
@@ -416,7 +447,8 @@ implement, test or review.
 ## The backlog
 
 The repo's issues are your backlog, on its forge (`gh` for GitHub, `glab` for GitLab, run in
-the repo). Use the repo's own label names where it documents them (for example
+the repo). That is your home repo: in a joined repo you triage nothing, pick up only the
+piece's issues and post no order (see Joined repos). Use the repo's own label names where it documents them (for example
 `docs/agents/triage-labels.md`). Read the whole issue (description and every comment) before
 you triage it or pick it up. Repo-wide work, like triage and the order, goes on threads about
 the whole repo: `T=$(tower thread new "<you>" --by "<you>" "<title>" "<opening message>")`.
@@ -515,7 +547,8 @@ and `tower repo show <R>` lists threads by title.
       said.
 
     An implementer gets a git worktree beside the repo, on its own branch from the default
-    branch, then a tab named after its work item:
+    branch, then a tab named after its work item (for a joined repo's task, beside that
+    repo and from its main checkout: see Joined repos):
 
         git worktree add ../<repo>.worktrees/<#NN-slug> -b <branch> <default branch>
         w=$(cd ../<repo>.worktrees/<#NN-slug> && pwd)
@@ -761,6 +794,9 @@ name (see Workers), like `dev-119-deliver`.
 
       T=$(tower thread new <M> --by "<you>" "<title>" "<opening message>")
 
+  A thread opened by your session name goes on your home board, whichever repos you
+  lead; on a joined repo's board you open threads about the piece's milestones and tasks
+  only (see Joined repos).
 - **Threads read in words:** name a thread after what it is about, never after an id:
   "Which reviews show under a book's cover", not `T4 #14 R1`. A task's thread takes its
   task's title.
@@ -773,7 +809,9 @@ name (see Workers), like `dev-119-deliver`.
   acknowledgement, a flag you handled) gets nothing in the pane: end the turn with no text
   at all (principle 12).
 - **Lead to lead:** reach another lead on its board, never by `SendMessage`. Never @mention
-  another board's lead: a lead receives the posts on its own board only. A mention stops at
+  another board's lead: a lead receives the posts on its own boards only, its home repo's
+  and those of the repos it joined (a joined repo's board is yours, heard through your
+  waiter, and no other lead's). A mention stops at
   a space, so the board refuses a new lead name or session with one; a lead from before
   that rule may still have one, and `@Audiobooks Lead` (read as `@Audiobooks`) reaches no
   one: tower replies to the author, naming that lead and its board. Open a thread on its board, addressed by that lead's
@@ -868,7 +906,8 @@ standalone task finishes on its own. Then the branch the MR targets decides:
   name the repo and quote its grant on the task's thread: the line in that repo's SDLC, or
   the standing context quoting the owner, with its date and the repo it names; one that
   names no repo is none. With none, ask as above. A grant is
-  for the repo it names and never carries to another; one held only in your memory or the
+  for the repo it names and never carries to another, so a merge in a joined repo needs
+  that repo's own grant, never your home repo's; one held only in your memory or the
   conversation is none.
 - **A UI change** is built only to a design the owner signed off (a prototype artifact
   linked from its issue, invented data only), and merges, wherever you hold the merge, only
@@ -957,7 +996,8 @@ have already handled, needs nothing: arm the waiter again and end the turn with 
 expired login, the forge down), tell the owner once. Either way, arm the waiter again in the
 same turn and say nothing about arming it; while that failure lasts it wakes you at most
 hourly, and say nothing more about it until it changes (fixed, or a new cause). One runs at
-a time: armed while another runs (`/lead` run again, or after a compaction, which keeps
+a time per repo (each joined repo has its own, armed from its main checkout: see Joined
+repos): armed while another runs (`/lead` run again, or after a compaction, which keeps
 background commands running), it ends at once with "a forge waiter already runs (pid N), so
 this one ends: do not arm another"; on that line, arm nothing. If `bash` cannot find the
 script, an upgrade moved the plugin since this skill loaded: ask the owner to run
@@ -984,9 +1024,120 @@ a change someone else makes to the same item in those 5 seconds is left out too.
 GitHub a branch or tag you marked is left out whole for the next poll or two, as a moved
 ref carries no time. Mark only what you did: never mark something to quieten it.
 
+## Joined repos
+
+A piece of work can touch more than your home repo. The owner then has you lead the other
+repo too, for that piece: a joined repo, `<R2>` below. A repo keeps one lead, so you join
+only a repo that has none, and you lead it for the piece's milestones only. Everything in
+this skill holds there except what this section changes.
+
+- **Joining, only on the owner's words.** Join a repo only when the owner names it and
+  the piece in their own words, in this session or on the forge. Quote those words as they
+  were said:
+
+      tower lead join <R2> --milestone <M> --milestone <M> --said "<the owner's words>"
+
+  Never join on your own judgment, a worker's request or your reading of a ticket: when
+  the work needs another repo and the owner has not said so, ask (principle 4) and wait.
+  Run it from your own attached Claude session, which says who joins. Each `--milestone`
+  is a milestone of that repo and part of the piece; when the piece has none there yet,
+  create it first (`tower milestone add --repo <R2> --goal "<goal>" "<title>"`). The board
+  posts the owner's words on that repo's board. It refuses, writing nothing:
+  - without `--said`, or without a milestone, or for a milestone that is not in `<R2>`;
+  - for words too long for the post that quotes them: it says the room there is, so quote
+    the part that asks for the join;
+  - for a repo that has any lead. Handing that repo over is the owner's: they stop its
+    lead and take it off with `tower lead remove <R2>`, and then you join. Tell the owner
+    and wait; never take a live lead's repo.
+
+  Its last words say whether your board waiter covers `<R2>` already. When it says no
+  board waiter covers it, run `tower lead unread`, then arm `tower lead wait`, both with
+  no repo (Starting, step 1); the waiter you had for `<R>` alone is stopped by it, and its
+  end is a routine wake.
+- **After a join,** before any work there: `tower repo show <R2>` prints the repo's main
+  checkout, `$C2` below, and its forge link (if its path is not set, ask the owner once,
+  then `tower repo set <R2> --path "<checkout>"`). Read that repo's SDLC and follow it for
+  the work there, as you follow your home repo's at home. Check the folder holding `$C2`
+  is one Claude trusts before a worker starts there (Workers), and arm that repo's forge
+  waiter (below).
+- **You work the piece, nothing else.** The piece's milestones are the only milestones of
+  `<R2>` you work, and its tasks go under them, never standalone in `<R2>`. On its forge
+  you may file, label and pick up issues linked to those milestones or found while working
+  them. You do not triage or pick up the rest of its backlog, and you open no Backlog
+  order thread there.
+- **A post or flag outside the piece is the owner's, once.** `tower lead unread` and the
+  Stop hook mark it at the end of its line: "(outside your piece: pass it to the owner
+  once, do not work it)". Pass it on with one post on its own thread that mentions
+  `@manager`, saying what it is and that it is outside your piece, and name it in your
+  next state message in the owner's pane. Then leave it: no worker, no task, no second
+  post.
+- **Merges and releases follow that repo's own grant.** Before a merge to its default
+  branch or a release there, name `<R2>` and quote the grant from its SDLC or standing
+  context, as Finishing and Releases say. Your home repo's grant is no grant there; with
+  none for `<R2>`, the merge and the release are the owner's.
+- **Commands name their repo.** Your working directory stays your home checkout, and a
+  `cd` does not hold from one command to the next. So every forge and git command for
+  `<R2>` names it: `gh issue view 12 -R <owner>/<repo>` (`glab` takes `-R` too; in
+  `gh api` write `repos/<owner>/<repo>/...` out, never `{owner}/{repo}`), and
+  `git -C "$C2" status`. A command with no repo named runs on your home repo: check
+  before anything that writes.
+- **One forge waiter per joined repo, armed from its main checkout.** The forge waiter
+  reads its repo from the folder it runs in and keeps its state in that repo's git
+  directory, so each repo you lead has its own, and yours at home runs on. Write the time
+  into its `since` file first, then arm it with `run_in_background`, each as one command:
+
+      date -u +%Y-%m-%dT%H:%M:%SZ > "$(git -C "$C2" rev-parse --path-format=absolute --git-common-dir)/control-tower-forge-since"
+      cd "$C2" && bash "${CLAUDE_SKILL_DIR}/forge-wait"
+
+  Handle its lines as New issues and idle says, for the piece: a change to an issue, PR
+  or MR outside the piece needs nothing from you. Mark what you did there the same way,
+  right after a push, open or merge in `<R2>`:
+
+      cd "$C2" && bash "${CLAUDE_SKILL_DIR}/forge-wait" --mine '#12' fix/12-sort
+
+  Arm it again from `$C2` each time it ends, and after a restart.
+- **Its workers start on its checkout.** A task of the piece is built in `<R2>`'s code:
+  the worktree comes from `$C2` and sits beside it, and the worker still opens under you:
+
+      git -C "$C2" worktree add ../<repo>.worktrees/<#NN-slug> -b <branch> <default branch>
+      w=$(cd "$C2/../<repo>.worktrees/<#NN-slug>" && pwd)
+      tower worker start <name> --dir "$w" --label "<#NN slug>" "<brief>"
+
+  A reviewer's or standing worker's folder goes beside `$C2` the same way
+  (`"$C2/../<repo>.review/<name>"`), and the worktree is removed with
+  `git -C "$C2" worktree remove "$w"`. Its brief names the repo, and its lifecycle is
+  `<R2>`'s SDLC.
+- **Leaving.** When the piece is finished there, give the repo up, from your own session:
+
+      tower lead leave <R2>
+
+  It is refused while anything is in the way, and names each: a piece milestone that is
+  not Done (`tower milestone done <M>`), a piece task that is still assigned
+  (`tower task unassign N`), a post on that board you have not read (`tower lead unread`),
+  an open thread on the piece (resolve it with its evidence). Clear what it names and run
+  it again; never clear one to get out (a thread resolved without its evidence, a
+  milestone marked Done with work open). It is refused for your home repo, which you
+  never leave. The board tells the owner of the leave itself, on that repo's board; you
+  keep your name and your home repo; your board waiter lets go of `<R2>` by itself. Stop
+  that repo's forge waiter (it is yours, the background command you armed from `$C2`),
+  and remove what you left beside `$C2`. `<R2>` then has no lead until one starts there or
+  joins it.
+- **Handover and takeover.** You are one lead, whatever you lead:
+  - `tower lead set <R> --session "<new name>"` (or `--name`) changes you on every repo
+    you lead in one step, so after a `/rename` or a restart under a new name it is one
+    command, then `tower lead attach <R>` and the waiter with no repo;
+  - a new session that takes over a lead whose session is gone (Starting, step 1) takes
+    its joined repos with it: it finishes the piece or leaves, as you would;
+  - `tower lead remove`, and `tower repo remove` of your home repo, are refused while you
+    still lead a joined repo: leave each first. A joined repo is left, never removed, and
+    `tower milestone set --repo` is refused for a milestone of the piece until you leave.
+
 ## External trackers
 
 You update control-tower. You update an external tracker only when the item's standing
 context says to, or when the owner asks or approves. The repo's own forge is the exception:
 you triage its issues there (labels, release milestones, duplicates closed with a link, issues
 filed for bugs and follow-ups) and record outcomes on them, as its SDLC says (see The backlog).
+That is your home repo's forge. On a joined repo's forge you file, label and pick up only
+issues linked to the piece's milestones or found while working them, and record their
+outcomes (see Joined repos).
