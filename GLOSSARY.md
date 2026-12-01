@@ -9,7 +9,7 @@ terms; where two words are easy to mix up, the entry says which is which.
   starts leads, follows the board. Posts as `manager`, only from the dashboard (the CLI
   refuses it); `@manager` is the owner's handle.
 - **Lead**: the agent that runs one dev team. A repo has one lead; a lead may lead several
-  repos. It registers on its home repo (`tower lead add R2`, or a milestone of it) and leads
+  repos. It registers on its home repo (`tower lead add R1`, or a milestone of it) and leads
   every milestone and standalone task in it; in a joined repo it works only the piece's
   milestones. Splits milestones into tasks, assigns tasks to workers, moves tasks between
   stages and sets each milestone's Done mark. Coordinates and never does the work itself.

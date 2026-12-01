@@ -52,7 +52,7 @@ This file is the product spec, and the repo is its one source of truth (owner de
   - owns the repo's backlog and all its milestones and standalone tasks, and runs the workers directly;
   - coordinates the team and makes decisions on the owner's behalf;
   - makes sure no worker is blocked and the work gets completed;
-  - coordinates with the owner and within the team; it is the only session that writes to the owner about its repo;
+  - coordinates with the owner and within the team; it is the only session that writes to the owner, about every repo it leads (section 3b);
   - on the board: splits milestones into tasks, assigns tasks to workers, moves tasks between stages, marks milestones Done;
   - **coordinates, never does the work itself.** Implementing, testing and reviewing are done by the team.
 - **What the lead decides and what stays the owner's** (owner decision, 2026-11-05):
@@ -237,7 +237,7 @@ Covered by section 4 (the task process and finishing).
 - **Different purposes, so a copy is not a split brain:** the tracker item (GitLab, GitHub, Jira) is the request, the record and the ticket; control-tower is the delivery of it. Each is authoritative for its own purpose: the tracker for what was asked, control-tower for how it is being delivered (tasks, stages, progress).
 - **Into the board:** adding an item from a tracker copies it, including its child items as tasks or subtasks, plus the link back. After that the board may grow more tasks than the tracker has; that's fine.
 - **Back to the tracker:** nothing is automatic. The lead updates control-tower; it updates an external tracker only when the item's standing context says to, or when the owner asks or approves. Automatic updates happen only where the owner has set that up.
-  - **The repo's own forge is the exception** (owner decision, 2026-11-05, section 3): the repo lead triages the repo's issues there (labels, release milestones, duplicates closed with a link, issues filed for bugs and follow-ups) and records outcomes on them, as its repo's SDLC says.
+  - **The repo's own forge is the exception** (owner decision, 2026-11-05, section 3): the repo's lead, in its home repo, triages the repo's issues there (labels, release milestones, duplicates closed with a link, issues filed for bugs and follow-ups) and records outcomes on them, as its repo's SDLC says. In a joined repo it files, labels and picks up only issues linked to the piece's milestones or found while working them (section 3b).
 
 ## 7. The owner's view
 
