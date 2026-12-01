@@ -1069,6 +1069,8 @@ this skill holds there except what this section changes.
   and follow it for the work there, as you follow your home repo's at home. Check the folder
   holding `$C2` is one Claude trusts before a worker starts there (Workers), and arm that
   repo's forge waiter (below).
+  Posts made on that board before you joined are not among your unread: read the open
+  threads of the piece's milestones (`tower milestone show <M>`) before any work there.
 - **You work the piece, nothing else.** The piece's milestones are the only milestones of
   `<R2>` you work, and its tasks go under them, never standalone in `<R2>`. On its forge
   you may file, label and pick up issues linked to those milestones or found while working
@@ -1124,7 +1126,9 @@ this skill holds there except what this section changes.
   (`tower task unassign N`), a post on that board you have not read (`tower lead unread`),
   an open thread on the piece (resolve it with its evidence). Clear what it names and run
   it again; never clear one to get out (a thread resolved without its evidence, a
-  milestone marked Done with work open). It is refused for your home repo, which you
+  milestone marked Done with work open). When the owner ends the piece before it is
+  finished, what becomes of each open task is the owner's to decide: ask once
+  (principle 4), and never mark one Done to get out. It is refused for your home repo, which you
   never leave. The board tells the owner of the leave itself, on that repo's board; you
   keep your name and your home repo; your board waiter lets go of `<R2>` by itself. Stop
   that repo's forge waiter (it is yours, the background command you armed from `$C2`),

@@ -1800,6 +1800,14 @@ mod tests {
             r#"cd "$C2" && bash "${CLAUDE_SKILL_DIR}/forge-wait" --mine '#12' fix/12-sort"#,
             r#"git -C "$C2" worktree add ../<repo>.worktrees/<#NN-slug> -b <branch> <default branch>"#,
             "tower lead leave <R2>",
+            // What the board cannot say for the lead (Stage 2): a join's cursor starts at
+            // the newest post, and a piece the owner ends early still has its open tasks.
+            "Posts made on that board before you joined are not among your unread: read the \
+             open threads of the piece's milestones (`tower milestone show <M>`) before any \
+             work there.",
+            "When the owner ends the piece before it is finished, what becomes of each open \
+             task is the owner's to decide: ask once (principle 4), and never mark one Done \
+             to get out.",
             "It is refused for your home repo, which you never leave.",
             "`tower lead set <R> --session \"<new name>\"` (or `--name`) changes you on every \
              repo you lead in one step",
