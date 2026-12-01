@@ -972,11 +972,12 @@ board, in `tower thread show` and on the dashboard:
     with tower lead unread, then arm this waiter again." `tower lead wait R2` still waits on
     one board alone. Newest wins across both forms: a waiter of one repo stops a waiter of
     every repo that holds its lock, which then lets go of them all.
-  - `tower lead unread` with no repo reads every board, home first. A post or flag on a
-    joined repo outside the piece (a thread about the whole repo, another milestone or a
-    standalone task) is marked at the end of its line: "(R2, outside your piece: pass it to
-    the owner once, do not work it)". `tower lead unread R2` and the Stop hook mark it too.
-    It then says that the waiter runs, or which repos have none.
+  - `tower lead unread` with no repo reads every board, home first, and every line names
+    its board: `[R2 T3 #12] dev-2: plan: ...`. A post or flag on a joined repo outside the
+    piece (a thread about the whole repo, another milestone or a standalone task) is marked
+    at the end of its line: "(outside your piece: pass it to the owner once, do not work
+    it)". `tower lead unread R2` and the Stop hook name the board and mark it too. It then
+    says that the waiter runs, or which repos have none.
   - The Stop hook holds a turn for unread posts on any of the lead's repos, and names each
     board with posts.
   - Listening is judged per lead: the lead listens while a waiter holds the lock of every
@@ -988,7 +989,8 @@ board, in `tower thread show` and on the dashboard:
     still not listening") and raises no other item.
   - When its session starts, resumes, is cleared or compacts, the lead is told its home
     repo, each joined repo with its piece's milestones, and the rules of a joined repo;
-    after a compaction its board is listed per repo, a joined repo for its piece only.
+    after a compaction its board is listed per repo, a joined repo for its piece only,
+    with the unread total on its own line after them, by board.
   - Delivery treats it as one recipient: a post on any board it leads that names it is
     sent to no one and draws no reply, and a post on another lead's board that names it
     gets the one reply naming its home board.
@@ -998,7 +1000,9 @@ board, in `tower thread show` and on the dashboard:
   the lead's own Bash: it reads `CLAUDE_CODE_SESSION_ID`, and refuses unless
   `claude agents --json`, or `TOWER_CLAUDE`, lists that session under the session name the
   lead registered, ignoring case), with posts unread, it blocks the end of the turn and
-  names them, which counts as telling them, so it holds once per batch. It says so too when
+  names them, which counts as telling them, so it holds once per batch. It names 50 at
+  most: the rest are counted ("and 3 more, still unread") and stay unread, so `tower lead
+  unread` lists them. It says so too when
   no waiter of the lead's is running, with how to arm one. A stop of that session that ends
   its turn with no waiter running is counted, for the watch's lead check ("Lead not
   listening"). A turn that ends on an API error (a rate limit, an overload, the output

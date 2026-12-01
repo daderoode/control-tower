@@ -33,7 +33,8 @@ tag's date, and a new empty Unreleased goes above it.
     lead's repos afresh on every look, so a join or a leave needs no re-arm. `tower lead
     wait R1` and `tower lead unread R1` still work on one repo.
   - `tower lead unread` and the Stop hook mark a post on a joined repo that is outside the
-    piece: the lead passes it to the owner once and does not work it.
+    piece: the lead passes it to the owner once and does not work it. For a lead of
+    several repos every line names its board.
   - The Stop hook holds a turn for unread posts on any of the lead's repos. The
     SessionStart re-brief names the home repo, each joined repo with its piece's
     milestones, and the rules of a joined repo.
@@ -53,6 +54,12 @@ tag's date, and a new empty Unreleased goes above it.
 - `tower lead set` changes the lead on every repo it leads; `tower lead remove` and `tower
   repo remove` of a home repo are refused while the lead still leads repos it joined, and
   `tower milestone set --repo` for a milestone of a piece (#191).
+
+### Fixed
+
+- The Stop hook counted every unread post as told while naming 50 at most, so a lead never
+  saw the ones past the cap. They now stay unread: the hook says how many, and `tower lead
+  unread` lists them (#192).
 
 ## [0.9.2] - 2026-11-30
 

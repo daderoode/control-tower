@@ -5501,7 +5501,7 @@ fn a_waiter_of_every_repo_picks_up_a_join_wakes_on_the_joined_repo_and_lets_go_o
     );
     let out = tower_as(&db, me, &["lead", "unread"]).output().unwrap();
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "[T3] dev-2: plan: go\n");
+    assert_eq!(text(&out.stdout), "[R2 T3] dev-2: plan: go\n");
 
     // Armed again, it holds both; the piece done, the lead leaves, and the waiter lets go
     // of R2's lock, whose file goes, and waits on for its home repo.

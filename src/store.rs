@@ -1473,7 +1473,9 @@ fn check_join(
              owner's words>\""
         );
     };
-    let said = check_message("owner's words", said)?;
+    // Their length is judged below, against the room the post that quotes them has, so a
+    // quote too long is told that room whatever its length.
+    let said = crate::board::check_message_upto("owner's words", said, usize::MAX)?;
     let Some(session) = session else {
         bail!(
             "CLAUDE_CODE_SESSION_ID is not set: run tower lead join from the lead's own Claude \
@@ -4158,6 +4160,21 @@ impl Store {
         repo: RepoId,
         tell: impl FnOnce(&[Post]) -> Result<()>,
     ) -> Result<usize> {
+        Ok(self.tell_lead_most(repo, usize::MAX, tell)?.0)
+    }
+
+    /// `tell_lead`, telling at most `most` posts, the oldest: `tell` is passed those, and
+    /// the cursor moves only past the last of them, so the rest stay unread and are told by
+    /// the next teller (the Stop hook names a capped number, and `tower lead unread` then
+    /// still lists the others). With every unread post told, the cursor moves to the newest
+    /// message of the snapshot, as `tell_lead` says. Returns how many were told and how many
+    /// are left unread; with `most` 0 nothing is told or moved.
+    pub fn tell_lead_most(
+        &mut self,
+        repo: RepoId,
+        most: usize,
+        tell: impl FnOnce(&[Post]) -> Result<()>,
+    ) -> Result<(usize, usize)> {
         let tx = self.conn.transaction()?;
         let from: Option<i64> = tx
             .query_row(
@@ -4173,17 +4190,21 @@ impl Store {
         let upto: i64 =
             tx.query_row("SELECT coalesce(max(id), 0) FROM message", [], |r| r.get(0))?;
         tx.commit()?;
-        if posts.is_empty() {
-            return Ok(0);
-        }
-        tell(&posts)?;
+        let left = posts.len().saturating_sub(most);
+        let told = &posts[..posts.len() - left];
+        let Some(last) = told.last() else {
+            return Ok((0, left));
+        };
+        // Past the last post told: everything between is the lead's own or a progress post.
+        let upto = if left == 0 { upto } else { last.id };
+        tell(told)?;
         self.conn
             .execute(
                 "UPDATE lead_repo SET told_upto = ?1 WHERE repo_id = ?2 AND told_upto = ?3",
                 params![upto, repo.0, from],
             )
             .context(self.cannot_write())?;
-        Ok(posts.len())
+        Ok((told.len(), left))
     }
 
     /// Every registered lead, once each with its home repo, in that repo's order: the leads
@@ -10422,6 +10443,18 @@ mod tests {
             .join_lead(home, RepoId(2), &piece, Some(&long))
             .unwrap_err();
         assert_eq!(joined.to_string(), want);
+        // Longer than a message may be, it is told the same: its own length and the room the
+        // post has, never "the most is 4000", which is not the room it has.
+        for n in [MAX_MESSAGE_CHARS + 1, 5000] {
+            let longer = "x".repeat(n);
+            let err = store
+                .check_join(home, RepoId(2), &piece, Some(&longer))
+                .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                want.replace("4000 characters", &format!("{n} characters"))
+            );
+        }
         // One character over the room is refused the same way, and nothing was written.
         let over = "x".repeat(room + 1);
         let err = store

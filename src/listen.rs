@@ -97,26 +97,32 @@ pub const NO_SESSION_GRACE: i64 = 5 * 60;
 pub type Unheard = HashMap<(RepoId, String), i64>;
 
 /// One post as a line: "[T3 #12] dev-2: plan: read the bookmarks spec...", its text cut
-/// to its first words, on one line, with nothing that could drive a terminal. A post on a
-/// repo the lead joined that is outside its piece there (`Post::outside`) says so at its
-/// end, with what the lead does with it (spec 3b).
-pub fn line(post: &Post) -> String {
+/// to its first words, on one line, with nothing that could drive a terminal. For a lead of
+/// `several` repos every line names its board first, "[R2 T3 #12] dev-2: ...", and a post
+/// on a repo the lead joined that is outside its piece there (`Post::outside`) says so at
+/// its end, with what the lead does with it (spec 3b).
+pub fn line(post: &Post, several: bool) -> String {
+    let board = if several {
+        format!("{} ", post.repo)
+    } else {
+        String::new()
+    };
     let about = post.task.map(|t| format!(" {t}")).unwrap_or_default();
     let author: String = sanitise(&post.author).split_whitespace().collect();
     let outside = if post.outside {
-        format!(" ({}, {OUTSIDE_PIECE})", post.repo)
+        format!(" ({OUTSIDE_PIECE})")
     } else {
         String::new()
     };
     format!(
-        "[{}{about}] {author}: {}{outside}",
+        "[{board}{}{about}] {author}: {}{outside}",
         post.thread,
         first_words(&post.text)
     )
 }
 
-/// What marks an unread post on a joined repo outside the lead's piece there, after the
-/// repo.
+/// What marks an unread post on a joined repo outside the lead's piece there, at the end of
+/// its line.
 pub const OUTSIDE_PIECE: &str = "outside your piece: pass it to the owner once, do not work it";
 
 /// `text` on one line, cut at a word to `FIRST_WORDS` characters with "..." when longer.
@@ -556,9 +562,11 @@ pub fn wait(db: &Path, cover: Cover) -> Result<Waited> {
 /// lead woken by a waiter that a newer one stopped does not arm another. Prints nothing when
 /// nothing is unread and no listener runs: the lead's next step is to arm its waiter.
 pub fn unread(store: &mut Store, db: &Path, repo: RepoId, out: &mut impl Write) -> Result<()> {
+    // A lead of several repos has its lines name their board, whichever form it reads by.
+    let several = (store.repos_led(repo)?).is_some_and(|repos| repos.len() > 1);
     store.tell_lead(repo, |posts| {
         for post in posts {
-            writeln!(out, "{}", line(post))?;
+            writeln!(out, "{}", line(post, several))?;
         }
         out.flush()?;
         Ok(())
@@ -573,17 +581,19 @@ pub fn unread(store: &mut Store, db: &Path, repo: RepoId, out: &mut impl Write) 
 }
 
 /// `tower lead unread` with no repo, for the lead whose home repo is `home`: one line per
-/// unread post on the board of every repo it leads, home first (`line`, which marks a post
-/// outside its piece on a joined repo), each board's posts told once its lines are written.
+/// unread post on the board of every repo it leads, home first (`line`, which names each
+/// line's board for a lead of several repos and marks a post outside its piece on a joined
+/// repo), each board's posts told once its lines are written.
 /// Then one line on its waiter: that it runs, when every repo's lock is held, or which repos
 /// have none when only some are; nothing when no lock is held, as the lead's next step is
 /// to arm it.
 pub fn unread_all(store: &mut Store, db: &Path, home: RepoId, out: &mut impl Write) -> Result<()> {
     let repos = store.lead_repos(RepoOf::Repo(home))?.repos();
+    let several = repos.len() > 1;
     for &repo in &repos {
         store.tell_lead(repo, |posts| {
             for post in posts {
-                writeln!(out, "{}", line(post))?;
+                writeln!(out, "{}", line(post, several))?;
             }
             out.flush()?;
             Ok(())
@@ -649,14 +659,24 @@ pub fn hook(db: &Path, input: &str) -> Result<Option<String>> {
     let repos = store.lead_repos(RepoOf::Repo(home))?.repos();
     // One waiter holds every repo's lock: with any not held, the lead is not listening.
     let waiting = unheld(db, &repos)?.is_empty();
+    // The posts it names, `HOOK_NAMES` at most over every board, and how many more are
+    // unread: those are not told, so they stay unread for `tower lead unread` and the next
+    // stop. `on` is each board with unread posts.
     let mut unread: Vec<Post> = Vec::new();
+    let (mut more, mut on) = (0, Vec::new());
     for &repo in &repos {
-        let told = store.tell_lead(repo, |posts| {
+        let room = HOOK_NAMES - unread.len();
+        let told = store.tell_lead_most(repo, room, |posts| {
             unread.extend_from_slice(posts);
             Ok(())
         });
         match told {
-            Ok(_) => {}
+            Ok((told, left)) => {
+                more += left;
+                if told + left > 0 {
+                    on.push(repo);
+                }
+            }
             // Nothing told yet: nothing a failure could lose.
             Err(e) if unread.is_empty() => return Err(e),
             // The boards read so far are told: their posts are named, never dropped.
@@ -677,7 +697,7 @@ pub fn hook(db: &Path, input: &str) -> Result<Option<String>> {
         }
         return Ok(None);
     }
-    let reason = hook_reason(&repos, &unread, waiting);
+    let reason = hook_reason(&repos, &on, &unread, more, waiting);
     Ok(Some(
         serde_json::json!({"decision": "block", "reason": reason}).to_string(),
     ))
@@ -1041,7 +1061,12 @@ fn compacted(
         }
     }
     if !live.is_empty() {
-        text.push_str("\n- live workers: ");
+        // Of every board, so its own line for a lead of several, under no one board.
+        text.push_str(if many {
+            "\nLive workers on your boards: "
+        } else {
+            "\n- live workers: "
+        });
         text.push_str(&live[..live.len().min(COMPACT_TASKS)].join(", "));
         if live.len() > COMPACT_TASKS {
             text.push_str(&format!(" and {} more", live.len() - COMPACT_TASKS));
@@ -1058,14 +1083,25 @@ fn compacted(
             format!("tower lead wait {repo}"),
         )
     };
-    let mut n = 0;
+    let (mut n, mut on) = (0, Vec::new());
     for &repo in &repos {
-        n += store.unread_count(repo)?;
+        let here = store.unread_count(repo)?;
+        n += here;
+        if here > 0 {
+            on.push(format!("{here} on {repo}"));
+        }
     }
+    // A lead of several repos reads the total on its own line, after every board, with
+    // each board's share: as a bullet it would read as the last board's.
+    let (label, on) = if many {
+        ("\nUnread on your boards", format!(" ({})", on.join(", ")))
+    } else {
+        ("\n- unread", String::new())
+    };
     text.push_str(&match n {
-        0 => "\n- unread: none".to_string(),
-        1 => format!("\n- unread: 1 post, read it with {unread}"),
-        n => format!("\n- unread: {n} posts, read them with {unread}"),
+        0 => format!("{label}: none"),
+        1 => format!("{label}: 1 post{on}, read it with {unread}"),
+        n => format!("{label}: {n} posts{on}, read them with {unread}"),
     });
     text.push('\n');
     text.push_str(&if waiting {
@@ -1090,45 +1126,54 @@ fn start_context(text: &str) -> String {
     .to_string()
 }
 
-/// Why a Stop hook holds the lead of `repos` (home first): its unread posts, one line each,
-/// up to `HOOK_NAMES`, and, when no listener runs for it, how to arm its board waiter: for
-/// its one repo, or with no repo for a lead of several.
-fn hook_reason(repos: &[RepoId], posts: &[Post], waiting: bool) -> String {
-    let n = posts.len();
+/// Why a Stop hook holds the lead of `repos` (home first): its unread posts on the boards
+/// `on`, the `posts` it names one line each (`HOOK_NAMES` at most) and how many `more` it
+/// does not name, which stay unread; and, when no listener runs for it, how to arm its board
+/// waiter: for its one repo, or with no repo for a lead of several.
+fn hook_reason(
+    repos: &[RepoId],
+    on: &[RepoId],
+    posts: &[Post],
+    more: usize,
+    waiting: bool,
+) -> String {
+    let several = repos.len() > 1;
+    let n = posts.len() + more;
     let s = if n == 1 { "" } else { "s" };
-    let boards = match repos {
-        [repo] => format!("board of {repo}"),
-        _ => {
-            let mut on: Vec<RepoId> = Vec::new();
-            for post in posts {
-                if !on.contains(&post.repo) {
-                    on.push(post.repo);
-                }
-            }
-            let boards = if on.len() == 1 { "board" } else { "boards" };
-            format!("{boards} of {}", in_words(&on))
-        }
-    };
+    let boards = if on.len() == 1 { "board" } else { "boards" };
     let mut text = format!(
-        "control-tower: {n} unread post{s} on the {boards}. Read a thread with tower \
-         thread show T<n>, answer on the board, then end the turn."
+        "control-tower: {n} unread post{s} on the {boards} of {}. Read a thread with tower \
+         thread show T<n>, answer on the board, then end the turn.",
+        in_words(on)
     );
-    for post in posts.iter().take(HOOK_NAMES) {
+    for post in posts {
         text.push('\n');
-        text.push_str(&line(post));
+        text.push_str(&line(post, several));
     }
-    if n > HOOK_NAMES {
-        text.push_str(&format!("\nand {} more on the board.", n - HOOK_NAMES));
+    let (unread, wait) = match repos {
+        [repo] => (
+            format!("tower lead unread {repo}"),
+            format!("tower lead wait {repo}"),
+        ),
+        _ => (
+            "tower lead unread".to_string(),
+            "tower lead wait, with no repo".to_string(),
+        ),
+    };
+    if more > 0 {
+        text.push_str(&format!(
+            "\nand {more} more, still unread: read them with {unread}."
+        ));
     }
     if !waiting {
         text.push_str(&match repos {
-            [repo] => format!(
-                "\nYour board waiter is not running: arm it with tower lead wait {repo}, run \
-                 with Bash run_in_background."
+            [_] => format!(
+                "\nYour board waiter is not running: arm it with {wait}, run with Bash \
+                 run_in_background."
             ),
             _ => format!(
-                "\nYour board waiter does not cover {}: arm it with tower lead wait, with no \
-                 repo, run with Bash run_in_background.",
+                "\nYour board waiter does not cover {}: arm it with {wait}, run with Bash \
+                 run_in_background.",
                 in_words(repos)
             ),
         });
@@ -1481,7 +1526,7 @@ mod tests {
         let mut lines = Vec::new();
         store
             .tell_lead(RepoId(repo), |posts| {
-                lines = posts.iter().map(line).collect();
+                lines = posts.iter().map(|p| line(p, false)).collect();
                 Ok(())
             })
             .unwrap();
@@ -1538,23 +1583,26 @@ mod tests {
     fn a_line_is_thread_task_author_and_first_words_on_one_line() {
         let mut p = post(3, "dev-2", "plan: short");
         p.task = Some(crate::board::TaskId(12));
-        assert_eq!(line(&p), "[T3 #12] dev-2: plan: short");
+        assert_eq!(line(&p, false), "[T3 #12] dev-2: plan: short");
         let long = "word ".repeat(40) + "\nbody that never shows";
-        let got = line(&post(3, "dev-1", &long));
+        let got = line(&post(3, "dev-1", &long), false);
         assert_eq!(got, format!("[T3] dev-1: {}...", ["word"; 16].join(" ")));
         assert!(got.chars().count() <= FIRST_WORDS + 20, "{got}");
         // Nothing that drives a terminal, and no line break, from the text or the author.
-        let evil = line(&post(1, "dev\n-1", "a\u{1b}[2Jb\r\nc\td"));
+        let evil = line(&post(1, "dev\n-1", "a\u{1b}[2Jb\r\nc\td"), false);
         assert_eq!(evil, "[T1] dev-1: a[2Jb c d");
         // One word longer than the cut is cut inside it.
-        let one = line(&post(1, "x", &"y".repeat(200)));
+        let one = line(&post(1, "x", &"y".repeat(200)), false);
         assert_eq!(one, format!("[T1] x: {}...", "y".repeat(FIRST_WORDS)));
-        // A post outside the lead's piece on a joined repo says so, and what to do with it.
+        // For a lead of several repos every line names its board, and a post outside its
+        // piece on a joined repo says so, and what to do with it.
+        p.repo = RepoId(2);
+        assert_eq!(line(&p, true), "[R2 T3 #12] dev-2: plan: short");
         let mut out = post(3, "dev-2", "who triages this?");
         (out.repo, out.outside) = (RepoId(2), true);
         assert_eq!(
-            line(&out),
-            "[T3] dev-2: who triages this? (R2, outside your piece: pass it to the owner once, \
+            line(&out, true),
+            "[R2 T3] dev-2: who triages this? (outside your piece: pass it to the owner once, \
              do not work it)"
         );
     }
@@ -1603,7 +1651,7 @@ mod tests {
         let mut first = Vec::new();
         store
             .tell_lead(RepoId(1), |posts| {
-                first = posts.iter().map(line).collect();
+                first = posts.iter().map(|p| line(p, false)).collect();
                 // While this one writes, a post lands and the Stop hook tells both.
                 let mut hook = Store::open(&db).unwrap();
                 hook.post(ThreadId(1), "dev-1", "two").unwrap();
@@ -1821,9 +1869,9 @@ mod tests {
             v["reason"],
             "control-tower: 2 unread posts on the boards of R2 and R3. Read a thread with \
              tower thread show T<n>, answer on the board, then end the turn.\n\
-             [T5] dev-7-rest: who leads this? (R2, outside your piece: pass it to the owner \
+             [R2 T5] dev-7-rest: who leads this? (outside your piece: pass it to the owner \
              once, do not work it)\n\
-             [T4 #1] dev-9-api: plan: read it\n\
+             [R3 T4 #1] dev-9-api: plan: read it\n\
              Your board waiter does not cover R1, R2 and R3: arm it with tower lead wait, with \
              no repo, run with Bash run_in_background."
         );
@@ -1840,7 +1888,7 @@ mod tests {
         assert_eq!(
             v["reason"],
             "control-tower: 1 unread post on the board of R3. Read a thread with tower thread \
-             show T<n>, answer on the board, then end the turn.\n[T4 #1] dev-9-api: done"
+             show T<n>, answer on the board, then end the turn.\n[R3 T4 #1] dev-9-api: done"
         );
     }
 
@@ -1920,11 +1968,11 @@ mod tests {
             .unwrap();
         let mark = "outside your piece: pass it to the owner once, do not work it";
         let want = format!(
-            "[T1] dev-1: status: home\n\
-             [T4 #1] dev-2-basket: plan: the piece\n\
-             [T2] dev-7-rest: who triages the rest? (R2, {mark})\n\
-             [T5] dev-7-rest: flag: stuck (R2, {mark})\n\
-             [T6] qa-9-api: tested\n"
+            "[R1 T1] dev-1: status: home\n\
+             [R2 T4 #1] dev-2-basket: plan: the piece\n\
+             [R2 T2] dev-7-rest: who triages the rest? ({mark})\n\
+             [R2 T5] dev-7-rest: flag: stuck ({mark})\n\
+             [R3 T6] qa-9-api: tested\n"
         );
         // A telling that fails moves no cursor, on any board.
         let err = unread_all(&mut store, &db, RepoId(1), &mut Gone).unwrap_err();
@@ -1932,7 +1980,7 @@ mod tests {
         assert_eq!(read(&mut store), want);
         // Told once: each board's cursor moved.
         assert_eq!(read(&mut store), "");
-        // One repo named still reads that board alone, with the mark.
+        // One repo named still reads that board alone, with its board and the mark.
         store.post(ThreadId(1), "dev-1", "status: two").unwrap();
         store
             .post(ThreadId(5), "dev-7-rest", "still stuck")
@@ -1941,10 +1989,10 @@ mod tests {
         unread(&mut store, &db, RepoId(2), &mut out).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            format!("[T5] dev-7-rest: still stuck (R2, {mark})\n")
+            format!("[R2 T5] dev-7-rest: still stuck ({mark})\n")
         );
         assert_eq!(store.unread_count(RepoId(1)).unwrap(), 1);
-        assert_eq!(read(&mut store), "[T1] dev-1: status: two\n");
+        assert_eq!(read(&mut store), "[R1 T1] dev-1: status: two\n");
         // Its waiter: on some of its repos it is said which have none; on all, that it runs.
         let _home = waiter_runs(&db, 1);
         assert_eq!(
@@ -2006,12 +2054,93 @@ mod tests {
         );
     }
 
+    /// The hook names `HOOK_NAMES` posts at most, and tells only those: the rest stay unread,
+    /// so `tower lead unread` still lists them and the next stop holds for them. Before, the
+    /// cursor moved past every unread post, named or not, and the ones past the cap were
+    /// never shown to the lead.
     #[test]
-    fn a_long_backlog_is_named_up_to_a_cap_and_counted() {
-        let posts: Vec<Post> = (0..HOOK_NAMES + 3).map(|_| post(1, "d", "x")).collect();
-        let text = hook_reason(&[RepoId(1)], &posts, true);
+    fn posts_past_the_hooks_cap_stay_unread() {
+        let (_dir, db, mut store) = board();
+        store.attach_lead(RepoId(1), "sess-1").unwrap();
+        for n in 1..=HOOK_NAMES + 3 {
+            store
+                .post(ThreadId(1), "dev-1", &format!("post {n}"))
+                .unwrap();
+        }
+        let _held = waiter_runs(&db, 1);
+        let reply = hook(&db, &input("sess-1")).unwrap().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        let text = v["reason"].as_str().unwrap();
         assert_eq!(text.lines().count(), 1 + HOOK_NAMES + 1, "{text}");
-        assert!(text.ends_with("\nand 3 more on the board."), "{text}");
+        assert!(
+            text.starts_with("control-tower: 53 unread posts on the board of R1."),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(
+                "\n[T1] dev-1: post 50\nand 3 more, still unread: read them with tower lead \
+                 unread R1."
+            ),
+            "{text}"
+        );
+        // The three it did not name are still unread, and read as any post is.
+        assert_eq!(store.unread_count(RepoId(1)).unwrap(), 3);
+        assert_eq!(
+            told(&mut store, 1),
+            [
+                "[T1] dev-1: post 51",
+                "[T1] dev-1: post 52",
+                "[T1] dev-1: post 53"
+            ]
+        );
+        assert_eq!(hook(&db, &input("sess-1")).unwrap(), None);
+    }
+
+    /// The cap is over every board a lead of several repos leads: the boards read first fill
+    /// it, and what is left on any board stays unread there.
+    #[test]
+    fn the_hooks_cap_is_over_every_board_and_the_rest_stay_unread_on_theirs() {
+        let (_dir, db, mut store) = joined_board();
+        let task = store.add_task(MilestoneId(4), "api").unwrap();
+        let (api, _) = store
+            .open_thread(&m(4), "dev-9-api", Some(task), "API", "post 0")
+            .unwrap();
+        for n in 1..=30 {
+            store
+                .post(ThreadId(1), "dev-1", &format!("home {n}"))
+                .unwrap();
+            store.post(api, "dev-9-api", &format!("api {n}")).unwrap();
+        }
+        let _held = [1, 2, 3].map(|repo| waiter_runs(&db, repo));
+        let reply = hook(&db, &input("sess-1")).unwrap().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        let text = v["reason"].as_str().unwrap();
+        // 30 on R1 and 31 on R3: all of R1's and the oldest 20 of R3's are named.
+        assert!(
+            text.starts_with(
+                "control-tower: 61 unread posts on the boards of R1 and R3. Read a thread"
+            ),
+            "{text}"
+        );
+        assert_eq!(text.lines().count(), 1 + HOOK_NAMES + 1, "{text}");
+        assert!(
+            text.ends_with(
+                "\n[R3 T4 #1] dev-9-api: api 19\nand 11 more, still unread: read them with \
+                 tower lead unread."
+            ),
+            "{text}"
+        );
+        assert_eq!(store.unread_count(RepoId(1)).unwrap(), 0);
+        assert_eq!(store.unread_count(RepoId(3)).unwrap(), 11);
+        let mut out = Vec::new();
+        unread_all(&mut store, &db, RepoId(1), &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.starts_with("[R3 T4 #1] dev-9-api: api 20\n[R3 T4 #1] dev-9-api: api 21\n"),
+            "{out}"
+        );
+        assert_eq!(out.lines().count(), 11 + 1, "{out}");
+        assert_eq!(hook(&db, &input("sess-1")).unwrap(), None);
     }
 
     /// `claude agents --json` listing `sessions`, each (session id, status), shaped as
@@ -3112,6 +3241,7 @@ mod tests {
         store
             .open_thread(&m(4), "qa-9-api", None, "API", "tested")
             .unwrap();
+        store.post(ThreadId(1), "dev-1", "status: home").unwrap();
         let joined = format!(
             "You lead R1, your home repo, whole, and joined R2 for M2; R3 for M4. {JOINED_RULES}"
         );
@@ -3144,7 +3274,8 @@ mod tests {
              Board of R3 now, your piece there (M4):\n\
              - open milestones: M4 Third\n\
              - no task in progress\n\
-             - unread: 1 post, read it with tower lead unread\n\
+             Unread on your boards: 2 posts (1 on R1, 1 on R3), read them with tower lead \
+             unread\n\
              Your board waiter is not running: run tower lead unread, then tower lead wait \
              with Bash run_in_background, and arm your forge waiter again if it ended (lead \
              skill, New issues and idle).\n\
