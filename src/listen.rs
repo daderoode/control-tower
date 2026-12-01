@@ -658,7 +658,8 @@ pub fn hook(db: &Path, input: &str) -> Result<Option<String>> {
     let mut store = Store::open(db)?;
     let repos = store.lead_repos(RepoOf::Repo(home))?.repos();
     // One waiter holds every repo's lock: with any not held, the lead is not listening.
-    let waiting = unheld(db, &repos)?.is_empty();
+    let open = unheld(db, &repos)?;
+    let waiting = open.is_empty();
     // The posts it names, `HOOK_NAMES` at most over every board, and how many more are
     // unread: those are not told, so they stay unread for `tower lead unread` and the next
     // stop. `on` is each board with unread posts.
@@ -697,7 +698,7 @@ pub fn hook(db: &Path, input: &str) -> Result<Option<String>> {
         }
         return Ok(None);
     }
-    let reason = hook_reason(&repos, &on, &unread, more, waiting);
+    let reason = hook_reason(&repos, &on, &unread, more, &open);
     Ok(Some(
         serde_json::json!({"decision": "block", "reason": reason}).to_string(),
     ))
@@ -1128,14 +1129,15 @@ fn start_context(text: &str) -> String {
 
 /// Why a Stop hook holds the lead of `repos` (home first): its unread posts on the boards
 /// `on`, the `posts` it names one line each (`HOOK_NAMES` at most) and how many `more` it
-/// does not name, which stay unread; and, when no listener runs for it, how to arm its board
-/// waiter: for its one repo, or with no repo for a lead of several.
+/// does not name, which stay unread; and, when `open`, its repos with no listener, is not
+/// empty, how to arm its board waiter: for its one repo, or, for a lead of several, with no
+/// repo, naming the repos that have none.
 fn hook_reason(
     repos: &[RepoId],
     on: &[RepoId],
     posts: &[Post],
     more: usize,
-    waiting: bool,
+    open: &[RepoId],
 ) -> String {
     let several = repos.len() > 1;
     let n = posts.len() + more;
@@ -1165,16 +1167,17 @@ fn hook_reason(
             "\nand {more} more, still unread: read them with {unread}."
         ));
     }
-    if !waiting {
+    if !open.is_empty() {
         text.push_str(&match repos {
             [_] => format!(
                 "\nYour board waiter is not running: arm it with {wait}, run with Bash \
                  run_in_background."
             ),
+            // Only the repos with no waiter: one for another of its repos may be running.
             _ => format!(
                 "\nYour board waiter does not cover {}: arm it with {wait}, run with Bash \
                  run_in_background.",
-                in_words(repos)
+                in_words(open)
             ),
         });
     }
@@ -1880,6 +1883,20 @@ mod tests {
         for repo in [1, 2, 3] {
             assert_eq!(store.unread_count(RepoId(repo)).unwrap(), 0, "R{repo}");
         }
+        // With a waiter on two of its three repos, only the one with none is named.
+        let two = [1, 2].map(|repo| waiter_runs(&db, repo));
+        store.post(ThreadId(4), "dev-9-api", "ready").unwrap();
+        let reply = hook(&db, &input("sess-1")).unwrap().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(
+            v["reason"],
+            "control-tower: 1 unread post on the board of R3. Read a thread with tower thread \
+             show T<n>, answer on the board, then end the turn.\n\
+             [R3 T4 #1] dev-9-api: ready\n\
+             Your board waiter does not cover R3: arm it with tower lead wait, with no repo, \
+             run with Bash run_in_background."
+        );
+        drop(two);
         // One board alone is named alone, and a waiter on every repo is not asked for.
         let _held = [1, 2, 3].map(|repo| waiter_runs(&db, repo));
         store.post(ThreadId(4), "dev-9-api", "done").unwrap();
@@ -2413,7 +2430,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             last_said(&mut store, 1, 1),
-            "Catalogue joined R2: it now leads R1 and R2, and is still not listening."
+            "Catalogue joined R2: it now leads R1 and R2."
         );
         // No second item, no second thread, and the look raises nothing more.
         assert_eq!(not_listening(&mut store), 1);
@@ -2429,7 +2446,7 @@ mod tests {
         store.leave_lead(Some("sess-1"), RepoId(2)).unwrap();
         assert_eq!(
             last_said(&mut store, 1, 1),
-            "Catalogue left R2: it now leads R1, and is still not listening."
+            "Catalogue left R2: it now leads R1."
         );
         assert_eq!(thread_of(&mut store, 1, 1).messages.len(), 3);
         assert!(look_with(&mut store, &db, &idle, 50).is_empty());

@@ -1570,8 +1570,10 @@ fn check_join(
 /// While the lead with home repo `home` is in an open "lead not listening" episode, says in
 /// its thread, by `system` at `at`, that the lead `did` (joined or left a repo) and which
 /// repos it leads now: the one item the owner has is brought up to date, and no other is
-/// raised (spec 3b). A plain post with no mention, so it is no item of its own. Nothing for
-/// a lead with no episode, or one whose thread someone resolved.
+/// raised (spec 3b). A plain post with no mention, so it is no item of its own. It says only
+/// what the board knows, never whether the lead listens: that is the locks', and a leave can
+/// be what makes every lock it needs held, which the watch's next look then says. Nothing
+/// for a lead with no episode, or one whose thread someone resolved.
 fn update_deaf(
     tx: &Connection,
     home: RepoId,
@@ -1596,10 +1598,7 @@ fn update_deaf(
     if let Some((_, joined)) = repos_led(tx, home).context(cannot_write.to_string())? {
         repos.extend(joined);
     }
-    let text = format!(
-        "{name} {did}: it now leads {}, and is still not listening.",
-        listed(&repos)
-    );
+    let text = format!("{name} {did}: it now leads {}.", listed(&repos));
     let text = check_message("message", &text)?;
     append(
         tx,
@@ -4347,7 +4346,7 @@ impl Store {
     }
 
     /// The lead of `repo` is covered: a waiter took a lock, and every repo the lead leads has
-    /// its lock held now (the caller's to judge, `listen::covered`: listening is per lead,
+    /// its lock held now (the caller's to judge, `listen::unheld`: listening is per lead,
     /// never per repo). The turns the lead has ended are the watch's baseline
     /// (`quiet_turns`), so a turn the Stop hook counted just before the waiter took the lock
     /// is no turn ended without one.

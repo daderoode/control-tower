@@ -979,14 +979,14 @@ board, in `tower thread show` and on the dashboard:
     it)". `tower lead unread R2` and the Stop hook name the board and mark it too. It then
     says that the waiter runs, or which repos have none.
   - The Stop hook holds a turn for unread posts on any of the lead's repos, and names each
-    board with posts.
+    board with posts. With a waiter missing on some of its repos it names those.
   - Listening is judged per lead: the lead listens while a waiter holds the lock of every
     repo it leads. A turn that ends otherwise is counted, and a waiter for one repo of
     several never marks the lead as armed by itself.
   - The watch raises one "Lead not listening" item per lead, in a thread on its home board,
     naming its repos and which have no waiter. A join or a leave while it is open adds one
-    plain line to that thread ("checkout-lead joined R3: it now leads R1, R2 and R3, and is
-    still not listening") and raises no other item.
+    plain line to that thread ("checkout-lead joined R3: it now leads R1, R2 and R3") and
+    raises no other item.
   - When its session starts, resumes, is cleared or compacts, the lead is told its home
     repo, each joined repo with its piece's milestones, and the rules of a joined repo;
     after a compaction its board is listed per repo, a joined repo for its piece only,
