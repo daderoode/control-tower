@@ -148,7 +148,7 @@ Signed off by the owner on 2026-12-01 ("signed off, go"), with the owner's decis
   - It never retires the lead's name. The board posts the leave to the owner itself, on R2's board, as a plain post mentioning the owner (lead decision, 2026-12-01).
   - A leave drops the join with its cursor and lock. R2 then has no lead until one starts there or joins it (lead decision, 2026-12-01).
 - **Listening, one per lead**
-  - `tower lead wait` (and `tower lead unread`) with no repo covers every repo the session leads. It re-reads that set on every look, so a join or leave needs no re-arm. One waiter holds each repo's lock. `tower lead wait R1` keeps working, so old waiters survive the upgrade.
+  - `tower lead wait` (and `tower lead unread`) with no repo covers every repo the session leads. It re-reads that set on every look, so a join or leave needs no re-arm. One waiter holds each repo's lock. The command form `tower lead wait R1` keeps working after the upgrade; a waiter already running across it ends once with a board error and is armed again (lead decision, 2026-12-01).
   - The Stop hook holds a turn for unread posts on any of the lead's repos.
   - The SessionStart re-brief prints home, each joined repo with its piece milestones, and the joined-repo rules.
   - The watch judges listening per lead: listening means one waiter holds every repo's lock. A lead gets one not-listening item, on its home board, naming its repos. A join or leave updates that item rather than raising another.
